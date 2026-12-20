@@ -94,10 +94,15 @@ Si tu terminal usa una Nerd Font Mono, abre la TUI con
 `MUSIC_ICONS=nerd cratewave` para activar los iconos. La barra inferior muestra
 el estado de reproducción, volumen, EQ, repetición y reproducción aleatoria.
 
-Pulsa `v` para abrir el espectro circular en braille. El contorno y su eco
-reaccionan al audio de Cratewave mientras reproduce en PipeWire con WirePlumber.
-Los controles de reproducción y la forma de onda siguen disponibles. Pulsa
-`v` o `Esc` para volver a la vista anterior.
+Pulsa `v` para abrir el espectro en vivo. La vista lineal muestra de izquierda
+a derecha los graves, medios y agudos con una escala de frecuencia y nivel.
+Pulsa `m` para alternar entre la vista lineal y el círculo en braille. Ambas
+reaccionan al audio de Cratewave en PipeWire con WirePlumber. Pulsa `v` o `Esc`
+para volver a la vista anterior.
+
+La forma de onda inferior usa más filas cuando el terminal tiene espacio.
+El cursor vertical marca la posición actual. Puedes hacer clic en cualquier
+fila de la onda para saltar a ese punto de la pista.
 
 El espectro en vivo se incluye al compilar si `pkg-config` encuentra
 `libpipewire-0.3`. Usa la salida nativa PipeWire de mpv (`MUSIC_AUDIO_OUTPUT=pipewire`

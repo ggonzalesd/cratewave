@@ -4,6 +4,7 @@ mod dialogs;
 mod display;
 mod spectrum;
 mod state;
+mod waveform;
 
 use std::{
   env,

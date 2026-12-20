@@ -12,7 +12,6 @@ mod mpris;
 mod paths;
 mod player;
 mod server;
-#[cfg(any(pipewire, test))]
 mod spectrum_analysis;
 mod tui;
 

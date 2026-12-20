@@ -159,7 +159,11 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette:
   if view.spectrum.is_some() {
     rows.push((
       "Live spectrum",
-      &[("v / Esc", "Return to the library"), ("q", "Detach")][..],
+      &[
+        ("m", "Switch linear / circular view"),
+        ("v / Esc", "Return to the library"),
+        ("q", "Detach"),
+      ][..],
     ));
   } else {
     rows.push(if view.playlists {

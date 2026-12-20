@@ -1,10 +1,19 @@
+#[cfg(any(pipewire, test))]
 use std::{f32::consts::TAU, ops::Range};
 
 pub const BANDS: usize = 32;
+pub const MIN_HZ: f32 = 35.0;
+pub const MAX_HZ: f32 = 15_000.0;
+pub const MIN_DB: f32 = -62.0;
+pub const MAX_DB: f32 = -6.0;
+#[cfg(any(pipewire, test))]
 pub const SAMPLE_RATE: u32 = 48_000;
+#[cfg(any(pipewire, test))]
 pub const WINDOW: usize = 4096;
+#[cfg(any(pipewire, test))]
 pub type Bands = [f32; BANDS];
 
+#[cfg(any(pipewire, test))]
 pub struct Analyzer {
   input: Vec<(usize, f32)>,
   twiddles: Vec<(f32, f32)>,
@@ -13,6 +22,7 @@ pub struct Analyzer {
   power: Vec<f32>,
 }
 
+#[cfg(any(pipewire, test))]
 impl Analyzer {
   pub fn new() -> Self {
     let input = (0..WINDOW)
@@ -29,7 +39,7 @@ impl Analyzer {
       })
       .collect();
     let edge = |band| {
-      let frequency = 35.0_f32 * (15_000.0_f32 / 35.0).powf(band as f32 / BANDS as f32);
+      let frequency = MIN_HZ * (MAX_HZ / MIN_HZ).powf(band as f32 / BANDS as f32);
       (frequency * WINDOW as f32 / SAMPLE_RATE as f32).round() as usize
     };
     Self {
@@ -85,7 +95,7 @@ impl Analyzer {
         .fold(0.0_f32, f32::max);
       let amplitude = (peak * 0.5).sqrt() * (4.0 / WINDOW as f32);
       let db = 20.0 * amplitude.max(1e-8).log10();
-      ((db + 62.0) / 56.0).clamp(0.0, 1.0)
+      ((db - MIN_DB) / (MAX_DB - MIN_DB)).clamp(0.0, 1.0)
     })
   }
 }
