@@ -104,6 +104,11 @@ La forma de onda inferior usa más filas cuando el terminal tiene espacio.
 El cursor vertical marca la posición actual. Puedes hacer clic en cualquier
 fila de la onda para saltar a ese punto de la pista.
 
+Con `n` y `p`, Cratewave agrupa las pulsaciones durante 250 ms y carga la pista
+de destino. En modo aleatorio, `p` recorre las últimas 512 pistas reproducidas
+de la cola y `n` vuelve a avanzar por ese orden antes de elegir otra pista.
+El historial se guarda con la sesión del servidor.
+
 El espectro en vivo se incluye al compilar si `pkg-config` encuentra
 `libpipewire-0.3`. Usa la salida nativa PipeWire de mpv (`MUSIC_AUDIO_OUTPUT=pipewire`
 al arrancar el servidor si necesitas seleccionarla explícitamente).

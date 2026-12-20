@@ -24,6 +24,7 @@ pub enum Command {
   Stop,
   Next,
   Previous,
+  Skip { offset: i16 },
   Seek { seconds: f64 },
   SeekRelative { seconds: f64 },
   Enqueue { paths: Vec<PathBuf>, play: bool },
@@ -62,6 +63,12 @@ pub struct Media {
   pub waveform: Vec<[i16; 2]>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackNavigation {
+  pub next: bool,
+  pub previous: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
   pub playback: Playback,
@@ -76,6 +83,8 @@ pub struct Snapshot {
   pub equalizer: Option<Equalizer>,
   pub repeat: Repeat,
   pub shuffle: bool,
+  #[serde(default)]
+  pub track_navigation: Option<TrackNavigation>,
   pub playlists: BTreeMap<String, usize>,
   #[serde(default)]
   pub active_playlist: Option<String>,

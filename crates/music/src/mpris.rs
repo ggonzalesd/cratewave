@@ -360,6 +360,9 @@ fn repeat(mode: Repeat) -> &'static str {
 }
 
 fn can_next(state: &Snapshot) -> bool {
+  if let Some(navigation) = state.track_navigation {
+    return navigation.next;
+  }
   state.current.is_some_and(|index| {
     index + 1 < state.tracks.len()
       || state.repeat == Repeat::Queue
@@ -368,7 +371,10 @@ fn can_next(state: &Snapshot) -> bool {
 }
 
 fn can_previous(state: &Snapshot) -> bool {
-  state.current.is_some_and(|index| index > 0)
+  state.track_navigation.map_or_else(
+    || state.current.is_some_and(|index| index > 0),
+    |navigation| navigation.previous,
+  )
 }
 
 fn can_seek(state: &Snapshot) -> bool {

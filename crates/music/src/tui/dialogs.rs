@@ -150,7 +150,7 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette:
     "Playback",
     &[
       ("Space", "Play or pause"),
-      ("n / p", "Next or previous"),
+      ("n / p", "Next or previous track · taps group"),
       ("← / →", "Seek by five seconds"),
       ("Home / End", "Jump to start or end"),
       ("r / z", "Repeat / shuffle"),
