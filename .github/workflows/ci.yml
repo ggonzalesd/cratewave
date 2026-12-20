@@ -11,8 +11,28 @@ permissions:
   contents: read
 
 jobs:
+  release-plan:
+    name: Determine release version
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare Cargo versions
+        id: version
+        env:
+          BASE_SHA: ${{ github.event.before || github.event.pull_request.base.sha }}
+          REQUESTED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          tag=$(python3 scripts/release-tag.py "$BASE_SHA" "$REQUESTED_TAG")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   build:
     name: Check and package on Arch Linux
+    needs: release-plan
     runs-on: ubuntu-24.04
     container: archlinux:base-devel
     timeout-minutes: 25
@@ -30,7 +50,7 @@ jobs:
       - run: mise run package
         env:
           CRATEWAVE_BUILD_REVISION: ${{ github.sha }}
-          CRATEWAVE_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          CRATEWAVE_RELEASE_TAG: ${{ needs.release-plan.outputs.tag }}
       - uses: actions/upload-artifact@v7
         with:
           name: cratewave-linux-x86_64-arch
@@ -38,13 +58,18 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish the tagged release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    name: Publish the release
+    if: github.event_name == 'push' && !github.event.deleted && needs.release-plan.outputs.tag != ''
+    needs: [release-plan, build]
     runs-on: ubuntu-24.04
+    concurrency: release-${{ needs.release-plan.outputs.tag }}
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: cratewave-linux-x86_64-arch
@@ -52,9 +77,5 @@ jobs:
       - name: Verify and publish the archive
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        working-directory: dist
-        run: |
-          asset="cratewave-$TAG-linux-x86_64-arch.tar.gz"
-          sha256sum -c "$asset.sha256"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "$asset" "$asset.sha256"
+          TAG: ${{ needs.release-plan.outputs.tag }}
+        run: bash scripts/publish-release.sh
