@@ -32,8 +32,10 @@ argumentos.
 music
 music play ~/Music/tema.opus
 music enqueue ~/Music/otro.mp3 ~/Music/video.avi
+music enqueue ~/Music/álbum
 music playlist save favoritos
 music playlist load favoritos
+music playlist import directo ~/Music/concierto
 music filter bass
 music status
 music shutdown
@@ -42,15 +44,25 @@ music shutdown
 AVI y otros contenedores de video se abren en modo audio. La cola, las listas
 guardadas, el volumen, el EQ y la posición se guardan en el directorio de estado
 XDG. Al volver a arrancar el servidor, la pista guardada se abre en pausa.
+Si abres un cliente compilado desde otro ejecutable, la TUI te avisa y sigue
+usando el servidor que ya estaba en memoria. Para actualizar el servidor,
+ejecuta `music shutdown` y vuelve a abrir la TUI cuando se haya detenido.
 
-La TUI adapta el diseño al ancho de la terminal. `a` agrega archivos, `s`
-guarda la cola como playlist, `Tab` cambia entre cola y playlists, `J/K`
+La TUI adapta el diseño al ancho de la terminal. `a` agrega archivos o
+carpetas. Las carpetas se recorren por orden de ruta, incluidas las subcarpetas.
+`playlist import` crea una lista aparte y deja intacta la cola actual. `s`
+actualiza la playlist activa con la cola actual o pide un nombre si no hay
+ninguna. `S` abre Guardar como. Para asociar una lista de una sesión antigua,
+cárgala una vez desde la vista de playlists. `Tab` cambia entre cola y playlists, `J/K`
 mueve la entrada seleccionada y `/` filtra la cola mientras escribes.
 `Enter` conserva el filtro y `Esc` lo cancela o lo borra. Pulsa `?` para ver
 los atajos. Las flechas izquierda y derecha saltan cinco segundos, y un clic
 en la forma de onda salta a ese punto de la pista. Las portadas se buscan en
 las etiquetas del archivo y junto a él, por ejemplo en `cover.jpg` o
-`folder.png`.
+`folder.png`. La vista amplia las muestra con bloques Unicode de color.
+`e` abre el ecualizador de cinco bandas. Usa `↑/↓` para seleccionar la banda,
+`←/→` para ajustar la ganancia entre −12 y +12 dB, `0` para aplanar la curva y
+`Enter` para aplicar los cambios. `f` selecciona un preset.
 
 ## Quickshell
 
@@ -69,3 +81,6 @@ inicial, cambios del reproductor y una actualización al menos cada dos
 segundos mientras la conexión esté activa. La TUI usa esta suscripción y
 recurre a consultas periódicas si se conecta a un servidor anterior.
 `music status` imprime el estado en JSON y `music --help` lista los comandos.
+Para aplicar un EQ personalizado, envía
+`{"version":1,"command":{"type":"equalizer","gains":[0,0,0,0,0]}}`.
+Las ganancias en dB corresponden a 80, 250, 1000, 4000 y 12000 Hz.

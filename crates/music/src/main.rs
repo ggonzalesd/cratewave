@@ -11,14 +11,14 @@ mod player;
 mod server;
 mod tui;
 
-use std::path::PathBuf;
+use std::{env, path::PathBuf};
 
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use player_core::{Filter, Repeat};
 use player_protocol::Command;
 
-use crate::paths::{Paths, local_files};
+use crate::paths::{Paths, media_files, user_path};
 
 #[derive(Parser)]
 #[command(
@@ -34,11 +34,11 @@ struct Args {
 enum Action {
   /// Open a terminal client.
   Tui,
-  /// Play the selected track, or append files and play the first new track.
+  /// Play the selected track, or append files and folders and play the first new track.
   Play {
     files: Vec<PathBuf>,
   },
-  /// Add files to the end of the queue.
+  /// Add files and folders to the end of the queue.
   Enqueue {
     #[arg(required = true)]
     files: Vec<PathBuf>,
@@ -89,9 +89,20 @@ enum Action {
 #[derive(Subcommand)]
 enum Playlist {
   List,
-  Save { name: String },
-  Load { name: String },
-  Delete { name: String },
+  Save {
+    name: String,
+  },
+  /// Create a playlist from a folder without replacing the queue.
+  Import {
+    name: String,
+    folder: PathBuf,
+  },
+  Load {
+    name: String,
+  },
+  Delete {
+    name: String,
+  },
 }
 
 #[derive(Clone, ValueEnum)]
@@ -140,11 +151,11 @@ fn main() -> Result<()> {
     }
     Action::Play { files } if files.is_empty() => Command::Play,
     Action::Play { files } => Command::Enqueue {
-      paths: local_files(files)?,
+      paths: media_files(files, &env::current_dir()?)?,
       play: true,
     },
     Action::Enqueue { files } => Command::Enqueue {
-      paths: local_files(files)?,
+      paths: media_files(files, &env::current_dir()?)?,
       play: false,
     },
     Action::Pause => Command::Pause,
@@ -180,6 +191,15 @@ fn main() -> Result<()> {
     },
     Action::Shuffle { enabled } => Command::Shuffle { enabled },
     Action::Playlist(Playlist::Save { name }) => Command::Save { name },
+    Action::Playlist(Playlist::Import { name, folder }) => {
+      let base = env::current_dir()?;
+      let folder = user_path(folder, &base)?;
+      ensure!(folder.is_dir(), "{} is not a directory", folder.display());
+      Command::ImportPlaylist {
+        name,
+        paths: media_files(vec![folder], &base)?,
+      }
+    }
     Action::Playlist(Playlist::Load { name }) => Command::Load { name },
     Action::Playlist(Playlist::Delete { name }) => Command::Delete { name },
   };

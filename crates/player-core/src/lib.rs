@@ -5,6 +5,10 @@ use std::{collections::BTreeMap, path::PathBuf};
 use rand::{rng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 
+pub const EQ_FREQUENCIES: [u16; 5] = [80, 250, 1_000, 4_000, 12_000];
+pub const EQ_MAX_GAIN: i8 = 12;
+pub type Equalizer = [i8; EQ_FREQUENCIES.len()];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Filter {
@@ -31,9 +35,11 @@ pub struct Queue {
   pub position: f64,
   pub volume: f64,
   pub filter: Filter,
+  pub equalizer: Option<Equalizer>,
   pub repeat: Repeat,
   pub shuffle: bool,
   pub playlists: BTreeMap<String, Vec<PathBuf>>,
+  pub active_playlist: Option<String>,
   remaining: Vec<usize>,
 }
 
@@ -45,9 +51,11 @@ impl Default for Queue {
       position: 0.0,
       volume: 80.0,
       filter: Filter::Off,
+      equalizer: None,
       repeat: Repeat::Off,
       shuffle: false,
       playlists: BTreeMap::new(),
+      active_playlist: None,
       remaining: Vec::new(),
     }
   }
@@ -153,6 +161,13 @@ impl Queue {
   }
 
   pub fn normalize(&mut self) {
+    if self
+      .active_playlist
+      .as_ref()
+      .is_some_and(|name| !self.playlists.contains_key(name))
+    {
+      self.active_playlist = None;
+    }
     if self.current.is_some_and(|index| index >= self.tracks.len()) {
       self.current = None;
       self.position = 0.0;

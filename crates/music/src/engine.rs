@@ -4,8 +4,8 @@ use std::{
   ptr::{self, NonNull},
 };
 
-use anyhow::{Context, Result, bail};
-use player_core::Filter;
+use anyhow::{Context, Result, bail, ensure};
+use player_core::{EQ_FREQUENCIES, EQ_MAX_GAIN, Equalizer, Filter};
 
 unsafe extern "C" {
   fn mpv_create() -> *mut c_void;
@@ -133,6 +133,29 @@ impl Engine {
       }
     };
     self.property(c"af", chain)
+  }
+
+  pub fn set_equalizer(&mut self, gains: Equalizer) -> Result<()> {
+    ensure!(
+      gains
+        .iter()
+        .all(|gain| (-EQ_MAX_GAIN..=EQ_MAX_GAIN).contains(gain)),
+      "EQ gains must be between -{EQ_MAX_GAIN} and {EQ_MAX_GAIN} dB"
+    );
+    let mut bands = EQ_FREQUENCIES
+      .into_iter()
+      .zip(gains)
+      .filter(|&(_, gain)| gain != 0)
+      .map(|(frequency, gain)| format!("equalizer=f={frequency}:t=o:w=2:g={gain}"))
+      .peekable();
+    if bands.peek().is_none() {
+      return self.set_filter(Filter::Off);
+    }
+    let chain = bands
+      .chain(std::iter::once("alimiter=limit=0.95:level=0".to_owned()))
+      .collect::<Vec<_>>()
+      .join(",");
+    self.property(c"af", &format!("lavfi=[{chain}]"))
   }
 }
 

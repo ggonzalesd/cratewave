@@ -71,6 +71,96 @@ pub fn local_files(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     .collect()
 }
 
+pub fn user_path(path: PathBuf, base: &Path) -> Result<PathBuf> {
+  if let Ok(relative) = path.strip_prefix("~/") {
+    Ok(
+      dirs::home_dir()
+        .context("cannot find home directory")?
+        .join(relative),
+    )
+  } else {
+    Ok(base.join(path))
+  }
+}
+
+pub fn media_files(paths: Vec<PathBuf>, base: &Path) -> Result<Vec<PathBuf>> {
+  let mut files = Vec::new();
+  for path in paths {
+    let path = user_path(path, base)?;
+    if path.is_dir() {
+      let mut discovered = Vec::new();
+      scan_directory(&path, &mut discovered)?;
+      ensure!(
+        !discovered.is_empty(),
+        "no media files found in {}",
+        path.display()
+      );
+      discovered.sort_unstable();
+      files.extend(discovered);
+    } else {
+      files.push(path);
+    }
+  }
+  local_files(files)
+}
+
+fn scan_directory(path: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
+  let mut pending = vec![path.to_owned()];
+  while let Some(directory) = pending.pop() {
+    for entry in
+      fs::read_dir(&directory).with_context(|| format!("cannot read {}", directory.display()))?
+    {
+      let entry = entry?;
+      let kind = entry.file_type()?;
+      let path = entry.path();
+      if kind.is_dir() {
+        pending.push(path);
+      } else if kind.is_file()
+        && path
+          .extension()
+          .and_then(|ext| ext.to_str())
+          .is_some_and(|ext| {
+            matches!(
+              ext.to_ascii_lowercase().as_str(),
+              "aac"
+                | "ac3"
+                | "aif"
+                | "aiff"
+                | "alac"
+                | "ape"
+                | "avi"
+                | "flac"
+                | "m4a"
+                | "m4b"
+                | "mka"
+                | "mkv"
+                | "mov"
+                | "mp3"
+                | "mp4"
+                | "mpeg"
+                | "mpg"
+                | "oga"
+                | "ogg"
+                | "opus"
+                | "wav"
+                | "webm"
+                | "wma"
+                | "wv"
+            )
+          })
+      {
+        files.push(path);
+      }
+    }
+  }
+  Ok(())
+}
+
+pub fn executable_id() -> Option<[u64; 2]> {
+  let metadata = fs::metadata("/proc/self/exe").ok()?;
+  Some([metadata.dev(), metadata.ino()])
+}
+
 pub fn write_atomic(destination: &Path, data: &[u8]) -> Result<()> {
   let temp = destination.with_extension("tmp");
   fs::write(&temp, data)?;

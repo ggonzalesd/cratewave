@@ -4,6 +4,7 @@ mod display;
 mod state;
 
 use std::{
+  env,
   io::{self, IsTerminal, Stdout},
   path::{Path, PathBuf},
   sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
@@ -21,14 +22,17 @@ use crossterm::{
   terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use image::RgbImage;
-use player_protocol::{Playback, Response, Snapshot};
+use player_protocol::{Command, Playback, Response, Snapshot};
 use ratatui::{Terminal, backend::CrosstermBackend};
 
 use self::{
   display::Areas,
   state::{Action, View},
 };
-use crate::ipc;
+use crate::{
+  ipc,
+  paths::{executable_id, media_files},
+};
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(80);
 const STATUS_INTERVAL: Duration = Duration::from_millis(250);
@@ -75,7 +79,7 @@ enum Update {
   Terminal(io::Result<Event>),
   State(Box<Snapshot>),
   Disconnected(String),
-  CommandFailed(String),
+  CommandNotice(String),
   Cover(PathBuf, Option<RgbImage>),
 }
 
@@ -97,6 +101,7 @@ pub fn run(socket: &Path) -> Result<()> {
     .name("music-tui-state".to_owned())
     .spawn(move || watch(&watch_socket, &output))?;
   let mut view = View::default();
+  let executable = executable_id();
   let mut state: Option<Box<Snapshot>> = None;
   let mut art: Option<(PathBuf, Option<RgbImage>)> = None;
   let mut areas = Areas::default();
@@ -133,6 +138,7 @@ pub fn run(socket: &Path) -> Result<()> {
           view.notice = None;
           view.disconnected = false;
         }
+        view.server_update = executable.is_some() && snapshot.server_executable != executable;
         view.accept(&snapshot);
         state = Some(snapshot);
         dirty = true;
@@ -144,7 +150,7 @@ pub fn run(socket: &Path) -> Result<()> {
         dirty = true;
         continue;
       }
-      Ok(Update::CommandFailed(message)) => {
+      Ok(Update::CommandNotice(message)) => {
         view.notice = Some(message);
         dirty = true;
         continue;
@@ -162,6 +168,7 @@ pub fn run(socket: &Path) -> Result<()> {
           || (view.prompt.is_none()
             && (key.code == KeyCode::Char('q')
               || (!view.help
+                && view.equalizer.is_none()
                 && key.code == KeyCode::Esc
                 && (view.query.is_empty() || view.playlists))));
         if quit {
@@ -169,7 +176,7 @@ pub fn run(socket: &Path) -> Result<()> {
         }
         view.key(key, state.as_deref())
       }
-      Event::Mouse(mouse) if view.prompt.is_none() && !view.help => {
+      Event::Mouse(mouse) if view.prompt.is_none() && !view.help && view.equalizer.is_none() => {
         let Some(state) = state.as_deref() else {
           continue;
         };
@@ -233,13 +240,29 @@ fn read_terminal(output: &SyncSender<Update>) {
 
 fn send_commands(socket: &Path, commands: Receiver<Action>, output: &SyncSender<Update>) {
   for action in commands {
-    let result = action
-      .resolve(|| ipc::status(socket))
-      .and_then(|command| ipc::send(socket, command));
-    if let Err(error) = result
-      && output
-        .send(Update::CommandFailed(error.to_string()))
-        .is_err()
+    let result = action.resolve(|| ipc::status(socket)).and_then(|command| {
+      let (command, notice) = match command {
+        Command::Enqueue { paths, play } => {
+          let paths = media_files(paths, &env::current_dir()?)?;
+          let notice = match paths.len() {
+            1 => "Added 1 track".to_owned(),
+            count => format!("Added {count} tracks"),
+          };
+          (Command::Enqueue { paths, play }, Some(notice))
+        }
+        Command::Save { name } => {
+          let notice = format!("Playlist saved · {name}");
+          (Command::Save { name }, Some(notice))
+        }
+        command @ Command::Equalizer { .. } => (command, Some("Equalizer applied".to_owned())),
+        command => (command, None),
+      };
+      ipc::send(socket, command)?;
+      Ok(notice)
+    });
+    let notice = result.unwrap_or_else(|error| Some(error.to_string()));
+    if let Some(notice) = notice
+      && output.send(Update::CommandNotice(notice)).is_err()
     {
       break;
     }

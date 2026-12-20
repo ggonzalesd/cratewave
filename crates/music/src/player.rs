@@ -11,7 +11,7 @@ use player_protocol::{Command, Media, Playback, Snapshot};
 use crate::{
   engine::{Engine, Event},
   media::Analyzer,
-  paths::{local_files, write_atomic},
+  paths::{executable_id, local_files, write_atomic},
 };
 
 pub struct Player {
@@ -28,6 +28,7 @@ pub struct Player {
   load_started: bool,
   error: Option<String>,
   saved_at: Instant,
+  executable: Option<[u64; 2]>,
 }
 
 impl Player {
@@ -44,7 +45,11 @@ impl Player {
     };
     queue.normalize();
     engine.property(c"volume", &queue.volume.to_string())?;
-    engine.set_filter(queue.filter)?;
+    if let Some(gains) = queue.equalizer {
+      engine.set_equalizer(gains)?;
+    } else {
+      engine.set_filter(queue.filter)?;
+    }
     let mut player = Self {
       queue,
       engine,
@@ -59,6 +64,7 @@ impl Player {
       load_started: false,
       error: None,
       saved_at: Instant::now(),
+      executable: executable_id(),
     };
     if let Some(index) = player.queue.current
       && let Err(error) = player.open(index, true, player.queue.position)
@@ -78,6 +84,7 @@ impl Player {
       duration: self.duration,
       volume: self.queue.volume,
       filter: self.queue.filter,
+      equalizer: self.queue.equalizer,
       repeat: self.queue.repeat,
       shuffle: self.queue.shuffle,
       playlists: self
@@ -87,6 +94,8 @@ impl Player {
         .map(|(name, tracks)| (name.clone(), tracks.len()))
         .collect(),
       media: self.media.clone(),
+      active_playlist: self.queue.active_playlist.clone(),
+      server_executable: self.executable,
       error: self.error.clone(),
     }
   }
@@ -157,12 +166,22 @@ impl Player {
       Command::Filter { preset } => {
         self.engine.set_filter(preset)?;
         self.queue.filter = preset;
+        self.queue.equalizer = None;
+      }
+      Command::Equalizer { gains } => {
+        self.engine.set_equalizer(gains)?;
+        self.queue.filter = player_core::Filter::Off;
+        self.queue.equalizer = Some(gains);
       }
       Command::Repeat { mode } => self.queue.repeat = mode,
       Command::Shuffle { enabled } => self.queue.set_shuffle(enabled),
       Command::Save { name } => {
-        ensure!(!name.trim().is_empty(), "playlist name is empty");
-        self.queue.playlists.insert(name, self.queue.tracks.clone());
+        return self.save_playlist(name, self.queue.tracks.clone(), true);
+      }
+      Command::ImportPlaylist { name, paths } => {
+        let paths = local_files(paths)?;
+        ensure!(!paths.is_empty(), "select at least one file");
+        return self.save_playlist(name, paths, false);
       }
       Command::Load { name } => {
         let tracks = self
@@ -173,6 +192,7 @@ impl Player {
           .clone();
         self.stop()?;
         self.queue.replace(tracks);
+        self.queue.active_playlist = Some(name);
         self.media = Media::default();
         if !self.queue.tracks.is_empty() {
           self.open(0, true, 0.0)?;
@@ -183,12 +203,39 @@ impl Player {
           self.queue.playlists.remove(&name).is_some(),
           "playlist does not exist"
         );
+        if self.queue.active_playlist.as_ref() == Some(&name) {
+          self.queue.active_playlist = None;
+        }
       }
       Command::Status | Command::Subscribe | Command::Shutdown => {
         unreachable!("handled by the server")
       }
     }
     self.save()
+  }
+
+  fn save_playlist(&mut self, name: String, tracks: Vec<PathBuf>, active: bool) -> Result<()> {
+    ensure!(!name.trim().is_empty(), "playlist name is empty");
+    if !active {
+      ensure!(
+        !self.queue.playlists.contains_key(&name),
+        "playlist already exists: {name}"
+      );
+    }
+    let previous = self.queue.playlists.insert(name.clone(), tracks);
+    let previous_active = self.queue.active_playlist.clone();
+    if active {
+      self.queue.active_playlist = Some(name.clone());
+    }
+    if let Err(error) = self.save() {
+      match previous {
+        Some(tracks) => self.queue.playlists.insert(name, tracks),
+        None => self.queue.playlists.remove(&name),
+      };
+      self.queue.active_playlist = previous_active;
+      return Err(error);
+    }
+    Ok(())
   }
 
   pub fn tick(&mut self) -> Result<()> {

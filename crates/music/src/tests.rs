@@ -92,6 +92,8 @@ fn libmpv_decodes_audio_and_applies_presets() -> Result<()> {
   assert!((duration.unwrap_or(0.0) - 1.0).abs() < 0.05);
   engine.set_filter(Filter::Bass)?;
   engine.set_filter(Filter::Voice)?;
+  engine.set_equalizer([4, -3, 2, 0, 0])?;
+  assert!(engine.set_equalizer([13, 0, 0, 0, 0]).is_err());
   engine.set_filter(Filter::Off)?;
   Ok(())
 }
@@ -143,6 +145,9 @@ fn queue_and_position_survive_player_restart() -> Result<()> {
   player.handle(Command::Save {
     name: "test".to_owned(),
   })?;
+  player.handle(Command::Equalizer {
+    gains: [4, -3, 2, 0, 0],
+  })?;
   player.handle(Command::Seek { seconds: 0.55 })?;
   wait_for(&mut player, |state| state.position >= 0.5)?;
   drop(player);
@@ -154,6 +159,8 @@ fn queue_and_position_survive_player_restart() -> Result<()> {
   assert_eq!(state.playback, Playback::Paused);
   assert_eq!(state.tracks.len(), 2);
   assert_eq!(state.playlists["test"], 2);
+  assert_eq!(state.active_playlist.as_deref(), Some("test"));
+  assert_eq!(state.equalizer, Some([4, -3, 2, 0, 0]));
   restored.handle(Command::Next)?;
   let state = wait_for(&mut restored, |state| {
     state.duration.is_some() && state.current == Some(1)

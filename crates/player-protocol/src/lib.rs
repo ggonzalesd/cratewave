@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use player_core::{Filter, Repeat};
+use player_core::{Equalizer, Filter, Repeat};
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: u16 = 1;
@@ -32,9 +32,11 @@ pub enum Command {
   Move { from: usize, to: usize },
   Volume { value: f64 },
   Filter { preset: Filter },
+  Equalizer { gains: Equalizer },
   Repeat { mode: Repeat },
   Shuffle { enabled: bool },
   Save { name: String },
+  ImportPlaylist { name: String, paths: Vec<PathBuf> },
   Load { name: String },
   Delete { name: String },
   Shutdown,
@@ -68,9 +70,15 @@ pub struct Snapshot {
   pub duration: Option<f64>,
   pub volume: f64,
   pub filter: Filter,
+  #[serde(default)]
+  pub equalizer: Option<Equalizer>,
   pub repeat: Repeat,
   pub shuffle: bool,
   pub playlists: BTreeMap<String, usize>,
+  #[serde(default)]
+  pub active_playlist: Option<String>,
+  #[serde(default)]
+  pub server_executable: Option<[u64; 2]>,
   pub media: Media,
   pub error: Option<String>,
 }

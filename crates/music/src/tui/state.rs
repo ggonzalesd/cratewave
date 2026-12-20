@@ -1,7 +1,7 @@
 use std::{path::PathBuf, time::Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use player_core::{Filter, Repeat};
+use player_core::{EQ_MAX_GAIN, Equalizer, Filter, Repeat};
 use player_protocol::{Command, Playback, Snapshot};
 use ratatui::widgets::ListState;
 
@@ -15,7 +15,7 @@ pub(super) enum Input {
 impl Input {
   pub(super) fn label(self) -> &'static str {
     match self {
-      Self::Add => "Path",
+      Self::Add => "File or folder",
       Self::Save => "Playlist name",
       Self::Search => "Search queue",
     }
@@ -25,6 +25,12 @@ impl Input {
 pub(super) struct Prompt {
   pub(super) input: Input,
   pub(super) text: String,
+}
+
+#[derive(Default)]
+pub(super) struct EqEditor {
+  pub(super) gains: Equalizer,
+  pub(super) band: usize,
 }
 
 pub(super) enum Action {
@@ -75,7 +81,9 @@ pub(super) struct View {
   pub(super) query: String,
   pub(super) notice: Option<String>,
   pub(super) disconnected: bool,
+  pub(super) server_update: bool,
   pub(super) help: bool,
+  pub(super) equalizer: Option<EqEditor>,
   received_at: Option<Instant>,
 }
 
@@ -145,6 +153,27 @@ impl View {
   }
 
   pub(super) fn key(&mut self, key: KeyEvent, state: Option<&Snapshot>) -> Option<Action> {
+    if let Some(editor) = &mut self.equalizer {
+      let gain = &mut editor.gains[editor.band];
+      match key.code {
+        KeyCode::Up | KeyCode::Char('k') => editor.band = editor.band.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => {
+          editor.band = (editor.band + 1).min(editor.gains.len() - 1);
+        }
+        KeyCode::Left | KeyCode::Char('-') => *gain = (*gain - 1).max(-EQ_MAX_GAIN),
+        KeyCode::Right | KeyCode::Char('+' | '=') => *gain = (*gain + 1).min(EQ_MAX_GAIN),
+        KeyCode::Char('0') => editor.gains.fill(0),
+        KeyCode::Esc => self.equalizer = None,
+        KeyCode::Enter => {
+          let editor = self.equalizer.take()?;
+          return Some(Action::Command(Command::Equalizer {
+            gains: editor.gains,
+          }));
+        }
+        _ => {}
+      }
+      return None;
+    }
     if self.help {
       if matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
         self.help = false;
@@ -193,9 +222,14 @@ impl View {
       return None;
     }
 
+    if key.code == KeyCode::Char('s')
+      && let Some(name) = state.and_then(|state| state.active_playlist.clone())
+    {
+      return Some(Action::Command(Command::Save { name }));
+    }
     let input = match key.code {
       KeyCode::Char('a') => Some(Input::Add),
-      KeyCode::Char('s') => Some(Input::Save),
+      KeyCode::Char('s' | 'S') => Some(Input::Save),
       KeyCode::Char('/') if !self.playlists => Some(Input::Search),
       KeyCode::Char('?') => {
         self.help = true;
@@ -213,6 +247,13 @@ impl View {
       return None;
     }
     let state = state?;
+    if key.code == KeyCode::Char('e') {
+      self.equalizer = Some(EqEditor {
+        gains: state.equalizer.unwrap_or_default(),
+        band: 0,
+      });
+      return None;
+    }
     let action = match key.code {
       KeyCode::Char('+' | '=') => Some(Action::Volume(5.0)),
       KeyCode::Char('-') => Some(Action::Volume(-5.0)),
