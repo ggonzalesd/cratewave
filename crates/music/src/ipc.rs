@@ -34,17 +34,28 @@ pub fn read_line<T: DeserializeOwned>(reader: &mut impl BufRead) -> Result<T> {
 
 pub fn exchange(mut stream: UnixStream, command: Command) -> Result<Response> {
   configure(&stream, TIMEOUT)?;
-  write_line(
-    &mut stream,
-    &Request {
-      version: VERSION,
-      command,
-    },
-  )?;
+  request(&mut stream, command)?;
   match read_line(&mut BufReader::new(stream))? {
     Response::Error { message } => bail!("{message}"),
     response => Ok(response),
   }
+}
+
+fn request(stream: &mut UnixStream, command: Command) -> Result<()> {
+  write_line(
+    stream,
+    &Request {
+      version: VERSION,
+      command,
+    },
+  )
+}
+
+pub fn subscribe(path: &Path) -> Result<BufReader<UnixStream>> {
+  let mut stream = UnixStream::connect(path)?;
+  configure(&stream, TIMEOUT)?;
+  request(&mut stream, Command::Subscribe)?;
+  Ok(BufReader::new(stream))
 }
 
 pub fn send(path: &Path, command: Command) -> Result<Response> {

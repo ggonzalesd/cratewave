@@ -43,11 +43,14 @@ AVI y otros contenedores de video se abren en modo audio. La cola, las listas
 guardadas, el volumen, el EQ y la posición se guardan en el directorio de estado
 XDG. Al volver a arrancar el servidor, la pista guardada se abre en pausa.
 
-En la TUI, `a` agrega archivos, `s` guarda la cola como playlist, `Tab` cambia
-entre cola y playlists, `J/K` mueve la entrada seleccionada y `/` filtra la
-vista de la cola. Las flechas izquierda y derecha mueven el cursor de la forma
-de onda en saltos de cinco segundos. Las portadas se buscan en las etiquetas del
-archivo y junto a él, por ejemplo en `cover.jpg` o `folder.png`.
+La TUI adapta el diseño al ancho de la terminal. `a` agrega archivos, `s`
+guarda la cola como playlist, `Tab` cambia entre cola y playlists, `J/K`
+mueve la entrada seleccionada y `/` filtra la cola mientras escribes.
+`Enter` conserva el filtro y `Esc` lo cancela o lo borra. Pulsa `?` para ver
+los atajos. Las flechas izquierda y derecha saltan cinco segundos, y un clic
+en la forma de onda salta a ese punto de la pista. Las portadas se buscan en
+las etiquetas del archivo y junto a él, por ejemplo en `cover.jpg` o
+`folder.png`.
 
 ## Quickshell
 
@@ -57,7 +60,12 @@ servidor está activo. Selecciona el reproductor cuyo `dbusName` sea
 `trackArtUrl` sirven para un widget de reproducción. También puedes probar los
 controles con `playerctl --player=music`.
 
-El socket de comandos vive en `$XDG_RUNTIME_DIR/music/control.sock`. Cada
-conexión acepta una petición JSON terminada en salto de línea y devuelve una
-respuesta. La TUI consulta el estado por ese socket. Para consultas desde scripts,
-`music status` imprime JSON y `music --help` lista los comandos disponibles.
+El socket de comandos vive en `$XDG_RUNTIME_DIR/music/control.sock`. Los comandos
+aceptan una petición JSON terminada en salto de línea y devuelven una respuesta.
+Para recibir actualizaciones, abre una conexión aparte y envía
+`{"version":1,"command":{"type":"subscribe"}}` seguido de un salto de línea.
+El servidor envía respuestas `state` como JSON por línea, con el estado
+inicial, cambios del reproductor y una actualización al menos cada dos
+segundos mientras la conexión esté activa. La TUI usa esta suscripción y
+recurre a consultas periódicas si se conecta a un servidor anterior.
+`music status` imprime el estado en JSON y `music --help` lista los comandos.

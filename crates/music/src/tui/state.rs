@@ -1,0 +1,282 @@
+use std::{path::PathBuf, time::Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use player_core::{Filter, Repeat};
+use player_protocol::{Command, Playback, Snapshot};
+use ratatui::widgets::ListState;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Input {
+  Add,
+  Save,
+  Search,
+}
+
+impl Input {
+  pub(super) fn label(self) -> &'static str {
+    match self {
+      Self::Add => "Path",
+      Self::Save => "Playlist name",
+      Self::Search => "Search queue",
+    }
+  }
+}
+
+pub(super) struct Prompt {
+  pub(super) input: Input,
+  pub(super) text: String,
+}
+
+pub(super) enum Action {
+  Command(Command),
+  Volume(f64),
+  CycleFilter,
+  CycleRepeat,
+  ToggleShuffle,
+}
+
+impl Action {
+  pub(super) fn resolve(
+    self,
+    status: impl FnOnce() -> anyhow::Result<Snapshot>,
+  ) -> anyhow::Result<Command> {
+    let command = match self {
+      Self::Command(command) => command,
+      Self::Volume(delta) => Command::Volume {
+        value: (status()?.volume + delta).clamp(0.0, 100.0),
+      },
+      Self::CycleFilter => Command::Filter {
+        preset: match status()?.filter {
+          Filter::Off => Filter::Bass,
+          Filter::Bass => Filter::Voice,
+          Filter::Voice => Filter::Off,
+        },
+      },
+      Self::CycleRepeat => Command::Repeat {
+        mode: match status()?.repeat {
+          Repeat::Off => Repeat::Track,
+          Repeat::Track => Repeat::Queue,
+          Repeat::Queue => Repeat::Off,
+        },
+      },
+      Self::ToggleShuffle => Command::Shuffle {
+        enabled: !status()?.shuffle,
+      },
+    };
+    Ok(command)
+  }
+}
+
+#[derive(Default)]
+pub(super) struct View {
+  pub(super) list: ListState,
+  pub(super) playlists: bool,
+  pub(super) prompt: Option<Prompt>,
+  pub(super) query: String,
+  pub(super) notice: Option<String>,
+  pub(super) disconnected: bool,
+  pub(super) help: bool,
+  received_at: Option<Instant>,
+}
+
+impl View {
+  pub(super) fn accept(&mut self, state: &Snapshot) {
+    self.received_at = Some(Instant::now());
+    self.select(self.list.selected().unwrap_or_default(), state);
+  }
+
+  pub(super) fn position(&self, state: &Snapshot) -> f64 {
+    let elapsed = self
+      .received_at
+      .filter(|_| !self.disconnected && state.playback == Playback::Playing)
+      .map_or(0.0, |instant| instant.elapsed().as_secs_f64());
+    (state.position + elapsed).min(state.duration.unwrap_or(f64::INFINITY))
+  }
+
+  pub(super) fn select(&mut self, index: usize, state: &Snapshot) {
+    let len = if self.playlists {
+      state.playlists.len()
+    } else if self.search_text().is_empty() {
+      state.tracks.len()
+    } else {
+      self.visible(state).len()
+    };
+    self
+      .list
+      .select(len.checked_sub(1).map(|last| index.min(last)));
+  }
+
+  pub(super) fn seek(&self, fraction: f64, state: &Snapshot) -> Option<Command> {
+    state
+      .duration
+      .filter(|duration| *duration > 0.0 && state.current.is_some())
+      .map(|duration| Command::Seek {
+        seconds: duration * fraction.clamp(0.0, 1.0),
+      })
+  }
+
+  pub(super) fn search_text(&self) -> &str {
+    self
+      .prompt
+      .as_ref()
+      .filter(|prompt| prompt.input == Input::Search)
+      .map_or(self.query.as_str(), |prompt| prompt.text.as_str())
+  }
+
+  pub(super) fn visible(&self, state: &Snapshot) -> Vec<usize> {
+    let query = self.search_text().to_lowercase();
+    if query.is_empty() {
+      return (0..state.tracks.len()).collect();
+    }
+    state
+      .tracks
+      .iter()
+      .enumerate()
+      .filter_map(|(index, path)| {
+        let path_matches = path.to_string_lossy().to_lowercase().contains(&query);
+        let media_matches = state.current == Some(index)
+          && [&state.media.title, &state.media.artist, &state.media.album]
+            .into_iter()
+            .flatten()
+            .any(|tag| tag.to_lowercase().contains(&query));
+        (path_matches || media_matches).then_some(index)
+      })
+      .collect()
+  }
+
+  pub(super) fn key(&mut self, key: KeyEvent, state: Option<&Snapshot>) -> Option<Action> {
+    if self.help {
+      if matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
+        self.help = false;
+      }
+      return None;
+    }
+    if let Some(prompt) = &mut self.prompt {
+      let searching = prompt.input == Input::Search;
+      match key.code {
+        KeyCode::Esc => self.prompt = None,
+        KeyCode::Backspace => {
+          prompt.text.pop();
+        }
+        KeyCode::Char(character)
+          if !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && !character.is_control() =>
+        {
+          prompt.text.push(character)
+        }
+        KeyCode::Enter => {
+          let Prompt { input, text } = self.prompt.take()?;
+          return match input {
+            Input::Add if !text.is_empty() => Some(Command::Enqueue {
+              paths: vec![PathBuf::from(text)],
+              play: false,
+            }),
+            Input::Save if !text.trim().is_empty() => Some(Command::Save { name: text }),
+            Input::Search => {
+              self.query = text;
+              None
+            }
+            _ => None,
+          }
+          .map(Action::Command);
+        }
+        _ => {}
+      }
+      if searching {
+        self.list = ListState::default();
+        if let Some(state) = state {
+          self.select(0, state);
+        }
+      }
+      return None;
+    }
+
+    let input = match key.code {
+      KeyCode::Char('a') => Some(Input::Add),
+      KeyCode::Char('s') => Some(Input::Save),
+      KeyCode::Char('/') if !self.playlists => Some(Input::Search),
+      KeyCode::Char('?') => {
+        self.help = true;
+        None
+      }
+      _ => None,
+    };
+    if let Some(input) = input {
+      let text = if input == Input::Search {
+        self.query.clone()
+      } else {
+        String::new()
+      };
+      self.prompt = Some(Prompt { input, text });
+      return None;
+    }
+    let state = state?;
+    let action = match key.code {
+      KeyCode::Char('+' | '=') => Some(Action::Volume(5.0)),
+      KeyCode::Char('-') => Some(Action::Volume(-5.0)),
+      KeyCode::Char('f') => Some(Action::CycleFilter),
+      KeyCode::Char('r') => Some(Action::CycleRepeat),
+      KeyCode::Char('z') => Some(Action::ToggleShuffle),
+      _ => None,
+    };
+    if action.is_some() {
+      return action;
+    }
+    let cursor = self.list.selected().unwrap_or_default();
+    let visible = self.visible(state);
+    let index = visible.get(cursor).copied();
+    let playlist = state.playlists.keys().nth(cursor).cloned();
+    let len = if self.playlists {
+      state.playlists.len()
+    } else {
+      visible.len()
+    };
+    match key.code {
+      KeyCode::Esc if !self.query.is_empty() && !self.playlists => {
+        self.query.clear();
+        self.select(0, state);
+        None
+      }
+      KeyCode::Tab => {
+        self.playlists = !self.playlists;
+        self.list = ListState::default();
+        self.select(0, state);
+        None
+      }
+      KeyCode::Up | KeyCode::Char('k') => {
+        self.select(cursor.saturating_sub(1), state);
+        None
+      }
+      KeyCode::Down | KeyCode::Char('j') => {
+        self.select(cursor.saturating_add(1), state);
+        None
+      }
+      KeyCode::Enter if self.playlists => playlist.map(|name| Command::Load { name }),
+      KeyCode::Enter => index.map(|index| Command::Select { index }),
+      KeyCode::Char('d') if self.playlists => playlist.map(|name| Command::Delete { name }),
+      KeyCode::Char('d') => index.map(|index| Command::Remove { index }),
+      KeyCode::Char('K' | 'J') if !self.playlists && self.query.is_empty() => {
+        let target = if key.code == KeyCode::Char('K') {
+          cursor.checked_sub(1)
+        } else {
+          Some(cursor + 1).filter(|&to| to < len)
+        };
+        index.zip(target).map(|(from, to)| {
+          self.select(to, state);
+          Command::Move { from, to }
+        })
+      }
+      KeyCode::Home => self.seek(0.0, state),
+      KeyCode::End => self.seek(1.0, state),
+      KeyCode::Char(' ') => Some(Command::Toggle),
+      KeyCode::Char('n') => Some(Command::Next),
+      KeyCode::Char('p') => Some(Command::Previous),
+      KeyCode::Left => Some(Command::SeekRelative { seconds: -5.0 }),
+      KeyCode::Right => Some(Command::SeekRelative { seconds: 5.0 }),
+      _ => None,
+    }
+    .map(Action::Command)
+  }
+}
