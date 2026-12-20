@@ -5,6 +5,8 @@ use player_core::{EQ_MAX_GAIN, Equalizer, Filter, MAX_RATING, Repeat};
 use player_protocol::{Command, Playback, Snapshot};
 use ratatui::widgets::ListState;
 
+use crate::media::FileInfo;
+
 use super::spectrum::{Spectrum, SpectrumMode};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,8 +79,33 @@ impl PlaylistDialog {
   }
 }
 
+pub(super) struct InfoDialog {
+  pub(super) path: PathBuf,
+  pub(super) info: Option<FileInfo>,
+  pub(super) scroll: u16,
+}
+
+impl InfoDialog {
+  pub(super) fn new(path: PathBuf) -> Self {
+    Self {
+      path,
+      info: None,
+      scroll: 0,
+    }
+  }
+
+  pub(super) fn key(&mut self, key: KeyCode) {
+    match key {
+      KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
+      KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
+      _ => {}
+    }
+  }
+}
+
 pub(super) enum Action {
   Command(Command),
+  Inspect(PathBuf),
   Volume(f64),
   CycleFilter,
   CycleRepeat,
@@ -92,6 +119,7 @@ impl Action {
   ) -> anyhow::Result<Command> {
     let command = match self {
       Self::Command(command) => command,
+      Self::Inspect(_) => unreachable!("handled by the TUI worker"),
       Self::Volume(delta) => Command::Volume {
         value: (status()?.volume + delta).clamp(0.0, 100.0),
       },
@@ -119,6 +147,7 @@ impl Action {
 
 #[derive(Default)]
 pub(super) struct View {
+  pub(super) direct: bool,
   pub(super) list: ListState,
   pub(super) playlists: bool,
   pub(super) prompt: Option<Prompt>,
@@ -129,6 +158,7 @@ pub(super) struct View {
   pub(super) help: bool,
   pub(super) help_scroll: u16,
   pub(super) equalizer: Option<EqEditor>,
+  pub(super) info_dialog: Option<InfoDialog>,
   pub(super) playlist_dialog: Option<PlaylistDialog>,
   pub(super) spectrum: Option<Spectrum>,
   pub(super) spectrum_mode: SpectrumMode,
@@ -136,8 +166,18 @@ pub(super) struct View {
 }
 
 impl View {
+  pub(super) fn new(direct: bool) -> Self {
+    Self {
+      direct,
+      ..Self::default()
+    }
+  }
+
   pub(super) fn modal(&self) -> bool {
-    self.help || self.equalizer.is_some() || self.playlist_dialog.is_some()
+    self.help
+      || self.equalizer.is_some()
+      || self.playlist_dialog.is_some()
+      || self.info_dialog.is_some()
   }
 
   pub(super) fn open_playlist(&mut self, state: Option<&Snapshot>) {
@@ -215,6 +255,13 @@ impl View {
   }
 
   pub(super) fn key(&mut self, key: KeyEvent, state: Option<&Snapshot>) -> Option<Action> {
+    if let Some(dialog) = &mut self.info_dialog {
+      match key.code {
+        KeyCode::Esc | KeyCode::Char('i') => self.info_dialog = None,
+        code => dialog.key(code),
+      }
+      return None;
+    }
     if let Some(dialog) = &mut self.playlist_dialog {
       let command = dialog.key(key.code);
       if command.is_some() || key.code == KeyCode::Esc {
@@ -302,16 +349,21 @@ impl View {
       self.spectrum_mode = self.spectrum_mode.other();
       return None;
     }
-    if key.code == KeyCode::Char('s')
+    if !self.direct
+      && key.code == KeyCode::Char('s')
       && self.spectrum.is_none()
       && let Some(name) = state.and_then(|state| state.active_playlist.clone())
     {
       return Some(Action::Command(Command::Save { name }));
     }
     let input = match key.code {
-      KeyCode::Char('a') if !self.playlists && self.spectrum.is_none() => Some(Input::Add),
-      KeyCode::Char('s' | 'S') if self.spectrum.is_none() => Some(Input::Save),
-      KeyCode::Char('/') if !self.playlists && self.spectrum.is_none() => Some(Input::Search),
+      KeyCode::Char('a') if !self.direct && !self.playlists && self.spectrum.is_none() => {
+        Some(Input::Add)
+      }
+      KeyCode::Char('s' | 'S') if !self.direct && self.spectrum.is_none() => Some(Input::Save),
+      KeyCode::Char('/') if !self.direct && !self.playlists && self.spectrum.is_none() => {
+        Some(Input::Search)
+      }
       KeyCode::Char('?') => {
         self.help = true;
         self.help_scroll = 0;
@@ -340,19 +392,32 @@ impl View {
       KeyCode::Char('+' | '=') => Some(Action::Volume(5.0)),
       KeyCode::Char('-') => Some(Action::Volume(-5.0)),
       KeyCode::Char('f') => Some(Action::CycleFilter),
+      KeyCode::Char('r') if self.direct => Some(Action::Command(Command::Repeat {
+        mode: if state.repeat == Repeat::Off {
+          Repeat::Track
+        } else {
+          Repeat::Off
+        },
+      })),
       KeyCode::Char('r') => Some(Action::CycleRepeat),
-      KeyCode::Char('z') => Some(Action::ToggleShuffle),
+      KeyCode::Char('z') if !self.direct => Some(Action::ToggleShuffle),
       KeyCode::Home => self.seek(0.0, state).map(Action::Command),
       KeyCode::End => self.seek(1.0, state).map(Action::Command),
       KeyCode::Char(' ') => Some(Action::Command(Command::Toggle)),
-      KeyCode::Char('n') => Some(Action::Command(Command::Next)),
-      KeyCode::Char('p') => Some(Action::Command(Command::Previous)),
+      KeyCode::Char('n') if !self.direct => Some(Action::Command(Command::Next)),
+      KeyCode::Char('p') if !self.direct => Some(Action::Command(Command::Previous)),
       KeyCode::Left => Some(Action::Command(Command::SeekRelative { seconds: -5.0 })),
       KeyCode::Right => Some(Action::Command(Command::SeekRelative { seconds: 5.0 })),
       _ => None,
     };
     if action.is_some() || self.spectrum.is_some() {
       return action;
+    }
+    if self.direct {
+      if key.code == KeyCode::Char('i') {
+        return self.inspect(state.tracks.get(state.current?)?.clone());
+      }
+      return None;
     }
     let cursor = self.list.selected().unwrap_or_default();
     let visible = self.visible(state);
@@ -363,6 +428,10 @@ impl View {
     } else {
       visible.len()
     };
+    if key.code == KeyCode::Char('i') && !self.playlists {
+      let path = state.tracks.get(index?)?.clone();
+      return self.inspect(path);
+    }
     match key.code {
       KeyCode::Esc if !self.query.is_empty() && !self.playlists => {
         self.query.clear();
@@ -433,5 +502,10 @@ impl View {
       _ => None,
     }
     .map(Action::Command)
+  }
+
+  fn inspect(&mut self, path: PathBuf) -> Option<Action> {
+    self.info_dialog = Some(InfoDialog::new(path.clone()));
+    Some(Action::Inspect(path))
   }
 }

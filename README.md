@@ -47,6 +47,7 @@ argumentos.
 
 ```sh
 cratewave
+cratewave ./audios/tema.mp3
 cratewave play ~/Music/tema.opus
 cratewave enqueue ~/Music/otro.mp3 ~/Music/video.avi
 cratewave enqueue ~/Music/álbum
@@ -58,6 +59,14 @@ cratewave status
 cratewave shutdown
 ```
 
+`cratewave ./audios/tema.mp3` reproduce un archivo en primer plano con su
+propia instancia. Termina al llegar al final o al pulsar `q`. Usa Espacio
+para pausar, las flechas para saltar cinco segundos e `i` para ver la
+información del archivo. Usa la misma forma de onda interactiva, espectro
+(`v`), volumen (`+/-`) y ecualizador (`e/f`) de la TUI del servidor. Si el
+servidor está reproduciendo otra pista, ambas
+pueden sonar a la vez. `cratewave play archivo.mp3` usa la cola del servidor.
+
 AVI y otros contenedores de video se abren en modo audio. La cola, las listas
 guardadas, el volumen, el EQ y la posición se guardan en el directorio de estado
 XDG. Al volver a arrancar el servidor, la pista guardada se abre en pausa.
@@ -68,6 +77,10 @@ con el binario seleccionado. La TUI se reconecta y el audio vuelve en pausa.
 
 La TUI adapta el diseño al ancho de la terminal. `a` agrega archivos o
 carpetas. Las carpetas se recorren por orden de ruta, incluidas las subcarpetas.
+Al agregar, el servidor omite las rutas que ya están en la cola y las
+repetidas de la misma operación, incluso si se pasaron como enlaces
+simbólicos al mismo archivo. `play` reproduce la primera ruta solicitada,
+usando la entrada existente cuando ya está en la cola.
 `playlist import` crea una lista aparte y deja intacta la cola actual.
 En la vista de playlists, selecciona una y pulsa `Enter` para abrir sus
 pistas. Agregar, quitar o reordenar pistas dentro de la playlist abierta
@@ -84,7 +97,8 @@ las etiquetas del archivo y junto a él, por ejemplo en `cover.jpg` o
 `←/→` para ajustar la ganancia entre −12 y +12 dB, `0` para aplanar la curva y
 `Enter` para aplicar los cambios. `f` selecciona un preset.
 
-Desde la vista de pistas, `c` copia la pista seleccionada a otra playlist.
+Desde la vista de pistas, `i` muestra el archivo seleccionado, su ruta
+real, tamaño y los metadatos disponibles. `c` copia la pista seleccionada a otra playlist.
 `1`–`5` le asigna estrellas y `0` quita la puntuación. La puntuación se guarda
 por ruta de archivo y aparece en cualquier playlist que contenga esa pista.
 En el catálogo, `d` pide confirmación para borrar la playlist. Al quitar
@@ -133,6 +147,8 @@ recurre a consultas periódicas si se conecta a un servidor anterior.
 Para aplicar un EQ personalizado, envía
 `{"version":1,"command":{"type":"equalizer","gains":[0,0,0,0,0]}}`.
 Las ganancias en dB corresponden a 80, 250, 1000, 4000 y 12000 Hz.
+`enqueue` incluye el campo opcional `enqueue` en la respuesta `ok`, con
+los conteos `added` y `duplicates`.
 Los comandos `copy_to_playlist` y `set_rating` reciben `path` con la ruta
 de una pista de la cola. El primero recibe `name` con la playlist de destino.
 El segundo recibe `rating` de 1 a 5 o `null` para quitar la puntuación.

@@ -103,9 +103,26 @@ pub struct Snapshot {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct EnqueueStats {
+  pub added: usize,
+  pub duplicates: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
-  State { state: Box<Snapshot> },
-  Ok,
-  Error { message: String },
+  State {
+    state: Box<Snapshot>,
+  },
+  Ok {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enqueue: Option<EnqueueStats>,
+  },
+  Error {
+    message: String,
+  },
+}
+
+impl Response {
+  pub const OK: Self = Self::Ok { enqueue: None };
 }

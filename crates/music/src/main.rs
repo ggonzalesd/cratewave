@@ -27,9 +27,13 @@ use crate::paths::{Paths, media_files, user_path};
 #[derive(Parser)]
 #[command(
   version,
+  args_conflicts_with_subcommands = true,
+  subcommand_precedence_over_arg = true,
   about = "Cratewave, a terminal music player with a persistent background server"
 )]
 struct Args {
+  /// Play one local file in the foreground.
+  file: Option<PathBuf>,
   #[command(subcommand)]
   action: Option<Action>,
 }
@@ -38,7 +42,7 @@ struct Args {
 enum Action {
   /// Open a terminal client.
   Tui,
-  /// Play the selected track, or append files and folders and play the first new track.
+  /// Play the selected track, or add files and folders and play the first requested track.
   Play {
     files: Vec<PathBuf>,
   },
@@ -133,6 +137,10 @@ fn entry(number: usize) -> Result<usize> {
 
 fn main() -> Result<()> {
   let args = Args::parse();
+  if let Some(file) = args.file {
+    let path = user_path(file, &env::current_dir()?)?;
+    return tui::play_file(paths::local_file(&path)?);
+  }
   let paths = Paths::discover()?;
   let socket = paths.socket();
   let command = match args.action.unwrap_or(Action::Tui) {

@@ -53,22 +53,21 @@ impl Paths {
   }
 }
 
+pub fn local_file(path: &Path) -> Result<PathBuf> {
+  let path = path
+    .canonicalize()
+    .with_context(|| format!("cannot open {}", path.display()))?;
+  ensure!(path.is_file(), "{} is not a file", path.display());
+  ensure!(
+    path.to_str().is_some(),
+    "{} is not a UTF-8 path",
+    path.display()
+  );
+  Ok(path)
+}
+
 pub fn local_files(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
-  paths
-    .into_iter()
-    .map(|path| {
-      let path = path
-        .canonicalize()
-        .with_context(|| format!("cannot open {}", path.display()))?;
-      ensure!(path.is_file(), "{} is not a file", path.display());
-      ensure!(
-        path.to_str().is_some(),
-        "{} is not a UTF-8 path",
-        path.display()
-      );
-      Ok(path)
-    })
-    .collect()
+  paths.iter().map(|path| local_file(path)).collect()
 }
 
 pub fn user_path(path: PathBuf, base: &Path) -> Result<PathBuf> {
@@ -162,7 +161,7 @@ pub fn executable_id() -> Option<[u64; 2]> {
 }
 
 pub fn write_atomic(destination: &Path, data: &[u8]) -> Result<()> {
-  let temp = destination.with_extension("tmp");
+  let temp = destination.with_added_extension(format!("{}.tmp", std::process::id()));
   fs::write(&temp, data)?;
   fs::rename(&temp, destination)?;
   Ok(())

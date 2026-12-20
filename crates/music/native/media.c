@@ -14,6 +14,11 @@ typedef struct {
   char *album;
   uint8_t *cover;
   size_t cover_size;
+  const char *format;
+  const char *codec;
+  int64_t duration_us;
+  int sample_rate;
+  int channels;
 } music_media;
 
 typedef struct {
@@ -137,7 +142,7 @@ done:
 }
 
 int music_media_read(const char *path, music_media *media, int16_t (*bins)[2], size_t count) {
-  if (count < 2 || count % 2 != 0) {
+  if (count != 0 && (count < 2 || count % 2 != 0)) {
     return AVERROR(EINVAL);
   }
   AVFormatContext *format = NULL;
@@ -159,6 +164,22 @@ int music_media_read(const char *path, music_media *media, int16_t (*bins)[2], s
   media->title = copy_tag(format->metadata, tags, "title");
   media->artist = copy_tag(format->metadata, tags, "artist");
   media->album = copy_tag(format->metadata, tags, "album");
+  if (count == 0) {
+    media->format = format->iformat->name;
+    media->duration_us = format->duration;
+    if (audio >= 0) {
+      AVStream *stream = format->streams[audio];
+      AVCodecParameters *parameters = stream->codecpar;
+      media->codec = avcodec_get_name(parameters->codec_id);
+      media->sample_rate = parameters->sample_rate;
+      media->channels = parameters->ch_layout.nb_channels;
+      if (stream->duration > 0) {
+        media->duration_us = av_rescale_q(stream->duration, stream->time_base, AV_TIME_BASE_Q);
+      }
+    }
+    avformat_close_input(&format);
+    return 0;
+  }
   for (unsigned int index = 0; index < format->nb_streams; index++) {
     AVStream *stream = format->streams[index];
     AVPacket *picture = &stream->attached_pic;
