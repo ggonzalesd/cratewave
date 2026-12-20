@@ -4,6 +4,7 @@ mod dialogs;
 mod display;
 mod spectrum;
 mod state;
+mod waveform;
 
 use std::{
   env,
@@ -39,6 +40,7 @@ use crate::{
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(80);
 const STATUS_INTERVAL: Duration = Duration::from_millis(250);
+const SKIP_DEBOUNCE: Duration = Duration::from_millis(250);
 const COMMAND_CAPACITY: usize = 16;
 
 struct Screen(Terminal<CrosstermBackend<Stdout>>);
@@ -110,8 +112,14 @@ pub fn run(socket: &Path) -> Result<()> {
   let mut art: Option<(PathBuf, Option<RgbImage>)> = None;
   let mut areas = Areas::default();
   let mut next_frame = Instant::now();
+  let mut pending_skip: Option<(Instant, i16)> = None;
   let mut dirty = true;
   loop {
+    let now = Instant::now();
+    if let Some((_, offset)) = pending_skip.take_if(|(deadline, _)| now >= *deadline) {
+      view.notice = command_notice(&commands, Action::Command(Command::Skip { offset }));
+      dirty = true;
+    }
     let playing = !view.disconnected
       && state
         .as_deref()
@@ -137,8 +145,15 @@ pub fn run(socket: &Path) -> Result<()> {
       dirty = false;
     }
 
-    let update = if interval.is_some() {
-      updates.recv_timeout(next_frame.saturating_duration_since(Instant::now()))
+    let deadline = [
+      interval.map(|_| next_frame),
+      pending_skip.map(|(deadline, _)| deadline),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    let update = if let Some(deadline) = deadline {
+      updates.recv_timeout(deadline.saturating_duration_since(Instant::now()))
     } else {
       updates.recv().map_err(|_| RecvTimeoutError::Disconnected)
     };
@@ -158,6 +173,7 @@ pub fn run(socket: &Path) -> Result<()> {
         continue;
       }
       Ok(Update::Disconnected(message)) => {
+        pending_skip = None;
         view.disconnected = true;
         view.notice = Some(message);
         dirty = true;
@@ -241,13 +257,44 @@ pub fn run(socket: &Path) -> Result<()> {
       _ => continue,
     };
     dirty = true;
-    if let Some(command) = command {
-      view.notice = match commands.try_send(command) {
-        Ok(()) => None,
-        Err(TrySendError::Full(_)) => Some("Waiting for the player to catch up".to_owned()),
-        Err(TrySendError::Disconnected(_)) => Some("Player connection closed".to_owned()),
-      };
+    match command {
+      Some(Action::Command(command @ (Command::Next | Command::Previous))) => {
+        let step = if matches!(command, Command::Next) {
+          1
+        } else {
+          -1
+        };
+        let offset = pending_skip
+          .map_or(0, |(_, offset)| offset)
+          .saturating_add(step);
+        pending_skip = (offset != 0).then(|| (Instant::now() + SKIP_DEBOUNCE, offset));
+      }
+      Some(action) => {
+        if matches!(
+          action,
+          Action::ToggleShuffle
+            | Action::Command(
+              Command::Toggle
+                | Command::Seek { .. }
+                | Command::SeekRelative { .. }
+                | Command::Load { .. }
+                | Command::Select { .. }
+            )
+        ) {
+          pending_skip = None;
+        }
+        view.notice = command_notice(&commands, action);
+      }
+      None => {}
     }
+  }
+}
+
+fn command_notice(commands: &SyncSender<Action>, action: Action) -> Option<String> {
+  match commands.try_send(action) {
+    Ok(()) => None,
+    Err(TrySendError::Full(_)) => Some("Waiting for the player to catch up".to_owned()),
+    Err(TrySendError::Disconnected(_)) => Some("Player connection closed".to_owned()),
   }
 }
 
@@ -265,6 +312,10 @@ fn send_commands(socket: &Path, commands: Receiver<Action>, output: &SyncSender<
   for action in commands {
     let result = action.resolve(|| ipc::status(socket)).and_then(|command| {
       let (command, notice) = match command {
+        Command::Skip { offset } => {
+          send_skip(socket, offset)?;
+          return Ok(None);
+        }
         command @ Command::Load { .. } => {
           ipc::send(socket, command)?;
           return Ok(Some(Update::PlaylistOpened));
@@ -302,6 +353,22 @@ fn send_commands(socket: &Path, commands: Receiver<Action>, output: &SyncSender<
       break;
     }
   }
+}
+
+fn send_skip(socket: &Path, offset: i16) -> Result<()> {
+  if offset.unsigned_abs() > 1 && ipc::status(socket)?.track_navigation.is_some() {
+    return ipc::send(socket, Command::Skip { offset }).map(|_| ());
+  }
+  // Older servers can still handle individual skips.
+  for _ in 0..offset.unsigned_abs() {
+    let command = if offset > 0 {
+      Command::Next
+    } else {
+      Command::Previous
+    };
+    ipc::send(socket, command)?;
+  }
+  Ok(())
 }
 
 fn watch(socket: &Path, output: &SyncSender<Update>) {

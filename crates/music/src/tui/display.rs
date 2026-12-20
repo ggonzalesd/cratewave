@@ -11,7 +11,12 @@ use ratatui::{
   widgets::{List, ListItem, Paragraph, Wrap},
 };
 
-use super::{dialogs, spectrum::Spectrum, state::View};
+use super::{
+  dialogs,
+  spectrum::{Spectrum, SpectrumMode},
+  state::View,
+  waveform::Waveform,
+};
 use crate::player::title;
 
 const COVER_WIDTH: u16 = 16;
@@ -75,12 +80,11 @@ pub(super) fn draw(
     nerd: env::var_os("MUSIC_ICONS").is_some_and(|value| value == "nerd"),
   };
   let compact = area.width < 72 || area.height < 12;
-  let wave_height = if area.height >= 16 {
-    3
-  } else if area.height >= 7 {
-    2
-  } else {
-    0
+  let visualizing = view.spectrum.is_some();
+  let wave_height = match area.height {
+    0..=6 => 0,
+    _ if visualizing || area.height < 16 => 2,
+    _ => (area.height / 4).clamp(3, 8),
   };
   let control_height = match area.height {
     0..=6 => 0,
@@ -88,7 +92,11 @@ pub(super) fn draw(
     _ => 1,
   };
   let [header, body, controls, timeline, footer] = Layout::vertical([
-    Constraint::Length(if area.height >= 15 { 2 } else { 1 }),
+    Constraint::Length(if area.height >= 15 && !visualizing {
+      2
+    } else {
+      1
+    }),
     Constraint::Min(0),
     Constraint::Length(control_height),
     Constraint::Length(wave_height),
@@ -138,7 +146,7 @@ pub(super) fn draw(
   }
   frame.render_widget(Paragraph::new(Line::from(heading)), header);
   let list = if let Some(spectrum) = &view.spectrum {
-    draw_spectrum(frame, body, spectrum, state, &palette);
+    draw_spectrum(frame, body, spectrum, view.spectrum_mode, state, &palette);
     Rect::default()
   } else {
     if let Some(state) = state
@@ -176,7 +184,12 @@ pub(super) fn draw(
     )
   } else {
     let keys: &[(_, _)] = if view.spectrum.is_some() {
-      &[("v / Esc", "Back"), ("Space", "Play/pause"), ("?", "Keys")]
+      &[
+        ("m", "Switch view"),
+        ("v / Esc", "Back"),
+        ("Space", "Play/pause"),
+        ("?", "Keys"),
+      ]
     } else if view.playlists {
       &[
         ("v", "Spectrum"),
@@ -226,6 +239,7 @@ fn draw_spectrum(
   frame: &mut Frame,
   area: Rect,
   spectrum: &Spectrum,
+  mode: SpectrumMode,
   state: Option<&Snapshot>,
   palette: &Palette,
 ) {
@@ -234,25 +248,24 @@ fn draw_spectrum(
     Some(title(&state.media, path))
   });
   let subtitle = if spectrum.status().is_empty() {
-    track.filter(|_| area.height >= 10)
+    track
   } else {
     Some(spectrum.status().to_owned())
   };
-  let [heading, canvas] = Layout::vertical([
-    Constraint::Length(1 + u16::from(subtitle.is_some())),
-    Constraint::Min(0),
-  ])
-  .areas(area);
-  let mut lines = vec![Line::styled(
-    "Live spectrum",
+  let [heading, canvas] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+  let mut heading_spans = vec![Span::styled(
+    mode.title(),
     palette.accent().add_modifier(Modifier::BOLD),
   )];
   if let Some(subtitle) = subtitle {
-    lines.push(Line::styled(clean(&subtitle), palette.muted()));
+    heading_spans.push(Span::styled(
+      format!("   {}", clean(&subtitle)),
+      palette.muted(),
+    ));
   }
-  frame.render_widget(Paragraph::new(lines).centered(), heading);
+  frame.render_widget(Paragraph::new(Line::from(heading_spans)), heading);
   if canvas.height >= 5 && canvas.width >= 12 {
-    spectrum.draw(frame, canvas, palette.color);
+    spectrum.draw(frame, canvas, mode, palette.color);
   } else {
     frame.render_widget(
       Paragraph::new("Enlarge the terminal to see the spectrum")
@@ -491,54 +504,34 @@ fn draw_timeline(
   if area.height < 2 || area.width == 0 {
     return Rect::default();
   }
-  let [time, wave] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+  let [time, wave] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+  let elapsed = minutes(position);
   let total = state
     .duration
     .map(minutes)
     .unwrap_or_else(|| "--:--".to_owned());
-  frame.render_widget(
-    Paragraph::new(Line::from(vec![
-      Span::styled(minutes(position), palette.accent()),
-      Span::styled(format!("  /  {total}"), palette.muted()),
-    ])),
-    time,
-  );
+  if elapsed.len() + total.len() < usize::from(time.width) {
+    let [left, right] =
+      Layout::horizontal([Constraint::Min(0), Constraint::Length(total.len() as u16)]).areas(time);
+    frame.render_widget(Paragraph::new(elapsed).style(palette.accent()), left);
+    frame.render_widget(Paragraph::new(total).style(palette.muted()), right);
+  } else {
+    frame.render_widget(Paragraph::new(elapsed).style(palette.accent()), time);
+  }
   let Some(duration) = state.duration.filter(|duration| *duration > 0.0) else {
     return Rect::default();
   };
   let progress = (position / duration).clamp(0.0, 1.0);
-  let width = usize::from(wave.width);
-  let cursor = (progress * width.saturating_sub(1) as f64).round() as usize;
-  let peaks = &state.media.waveform;
-  let bars = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-  let spans = (0..width)
-    .map(|column| {
-      if column == cursor {
-        return Span::styled("│", palette.accent().add_modifier(Modifier::BOLD));
-      }
-      let glyph = if peaks.is_empty() {
-        '─'
-      } else {
-        let start = column * peaks.len() / width;
-        let end = (((column + 1) * peaks.len()) / width).max(start + 1);
-        let amplitude = peaks[start..end]
-          .iter()
-          .map(|[low, high]| low.unsigned_abs().max(high.unsigned_abs()))
-          .max()
-          .unwrap_or(0);
-        bars[usize::from(amplitude) * 7 / 32768]
-      };
-      Span::styled(
-        glyph.to_string(),
-        if column < cursor {
-          palette.accent()
-        } else {
-          palette.muted()
-        },
-      )
-    })
-    .collect::<Vec<_>>();
-  frame.render_widget(Paragraph::new(Line::from(spans)), wave);
+  frame.render_widget(
+    Waveform {
+      peaks: &state.media.waveform,
+      progress,
+      played: palette.accent(),
+      remaining: palette.muted(),
+      playhead: Style::default().add_modifier(Modifier::BOLD),
+    },
+    wave,
+  );
   wave
 }
 

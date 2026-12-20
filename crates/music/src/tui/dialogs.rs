@@ -150,7 +150,7 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette:
     "Playback",
     &[
       ("Space", "Play or pause"),
-      ("n / p", "Next or previous"),
+      ("n / p", "Next or previous track · taps group"),
       ("← / →", "Seek by five seconds"),
       ("Home / End", "Jump to start or end"),
       ("r / z", "Repeat / shuffle"),
@@ -159,7 +159,11 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette:
   if view.spectrum.is_some() {
     rows.push((
       "Live spectrum",
-      &[("v / Esc", "Return to the library"), ("q", "Detach")][..],
+      &[
+        ("m", "Switch linear / circular view"),
+        ("v / Esc", "Return to the library"),
+        ("q", "Detach"),
+      ][..],
     ));
   } else {
     rows.push(if view.playlists {

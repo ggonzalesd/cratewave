@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+  collections::{BTreeMap, VecDeque},
+  path::PathBuf,
+};
 
 use rand::{rng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
@@ -9,6 +12,7 @@ pub const EQ_FREQUENCIES: [u16; 5] = [80, 250, 1_000, 4_000, 12_000];
 pub const EQ_MAX_GAIN: i8 = 12;
 pub const MAX_RATING: u8 = 5;
 pub type Equalizer = [i8; EQ_FREQUENCIES.len()];
+const SHUFFLE_HISTORY_LIMIT: usize = 512;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +47,8 @@ pub struct Queue {
   pub active_playlist: Option<String>,
   pub ratings: BTreeMap<PathBuf, u8>,
   remaining: Vec<usize>,
+  shuffle_history: VecDeque<usize>,
+  shuffle_forward: Vec<usize>,
 }
 
 impl Default for Queue {
@@ -60,6 +66,8 @@ impl Default for Queue {
       active_playlist: None,
       ratings: BTreeMap::new(),
       remaining: Vec::new(),
+      shuffle_history: VecDeque::new(),
+      shuffle_forward: Vec::new(),
     }
   }
 }
@@ -69,33 +77,111 @@ impl Queue {
     if index >= self.tracks.len() {
       return false;
     }
-    self.current = Some(index);
-    self.position = 0.0;
-    self.remaining.retain(|&entry| entry != index);
+    if self.shuffle && self.current != Some(index) {
+      if let Some(current) = self.current {
+        self.remember(current);
+      }
+      self.shuffle_forward.clear();
+    }
+    self.set_current(index);
     true
   }
 
-  pub fn next_index(&mut self, finished: bool) -> Option<usize> {
-    let current = self.current?;
-    if finished && self.repeat == Repeat::Track {
-      return Some(current);
-    }
-    if self.shuffle {
-      if self.remaining.is_empty() && self.repeat == Repeat::Queue {
-        self.rebuild_shuffle();
-        return self.remaining.last().copied().or(Some(current));
-      }
-      return self.remaining.last().copied();
-    }
-    if current + 1 < self.tracks.len() {
-      Some(current + 1)
-    } else {
-      (self.repeat == Repeat::Queue).then_some(0)
-    }
+  pub fn can_next(&self) -> bool {
+    self.current.is_some_and(|current| {
+      self.repeat == Repeat::Queue
+        || if self.shuffle {
+          !self.shuffle_forward.is_empty() || !self.remaining.is_empty()
+        } else {
+          current + 1 < self.tracks.len()
+        }
+    })
   }
 
-  pub fn previous_index(&self) -> Option<usize> {
-    self.current?.checked_sub(1)
+  pub fn can_previous(&self) -> bool {
+    self.current.is_some_and(|current| {
+      if self.shuffle {
+        !self.shuffle_history.is_empty()
+      } else {
+        current > 0
+      }
+    })
+  }
+
+  pub fn navigate(&mut self, offset: i16, finished: bool) -> Option<usize> {
+    let current = self.current?;
+    let steps = usize::from(offset.unsigned_abs());
+    let index = if finished && self.repeat == Repeat::Track {
+      current
+    } else if offset > 0 && self.can_next() {
+      if self.shuffle {
+        self.shuffle_next(current, steps)
+      } else if self.repeat == Repeat::Queue {
+        (current + steps) % self.tracks.len()
+      } else {
+        (current + steps).min(self.tracks.len() - 1)
+      }
+    } else if offset < 0 && self.can_previous() {
+      if self.shuffle {
+        self.shuffle_previous(current, steps)
+      } else {
+        current.saturating_sub(steps)
+      }
+    } else {
+      return None;
+    };
+    self.set_current(index);
+    Some(index)
+  }
+
+  fn set_current(&mut self, index: usize) {
+    self.current = Some(index);
+    self.position = 0.0;
+    self.remaining.retain(|&entry| entry != index);
+  }
+
+  fn remember(&mut self, index: usize) {
+    if self.shuffle_history.len() == SHUFFLE_HISTORY_LIMIT {
+      self.shuffle_history.pop_front();
+    }
+    self.shuffle_history.push_back(index);
+  }
+
+  fn shuffle_next(&mut self, mut current: usize, mut steps: usize) -> usize {
+    while steps > 0 {
+      let Some(index) = self.shuffle_forward.pop() else {
+        break;
+      };
+      self.remember(current);
+      current = index;
+      steps -= 1;
+    }
+    let last_played = current;
+    for _ in 0..steps {
+      if self.remaining.is_empty() && self.repeat == Repeat::Queue {
+        self.rebuild_remaining(Some(current));
+      }
+      let Some(index) = self.remaining.pop() else {
+        break;
+      };
+      current = index;
+    }
+    // Fresh tracks skipped within a burst never played.
+    if current != last_played {
+      self.remember(last_played);
+    }
+    current
+  }
+
+  fn shuffle_previous(&mut self, mut current: usize, steps: usize) -> usize {
+    for _ in 0..steps {
+      let Some(index) = self.shuffle_history.pop_back() else {
+        break;
+      };
+      self.shuffle_forward.push(current);
+      current = index;
+    }
+    current
   }
 
   pub fn append(&mut self, paths: Vec<PathBuf>) {
@@ -110,7 +196,7 @@ impl Queue {
   pub fn set_shuffle(&mut self, value: bool) {
     if value != self.shuffle {
       self.shuffle = value;
-      self.rebuild_shuffle();
+      self.reset_shuffle();
     }
   }
 
@@ -119,7 +205,7 @@ impl Queue {
       return false;
     }
     self.tracks.remove(index);
-    self.remaining.retain_mut(|entry| {
+    let remap = |entry: &mut usize| {
       if *entry == index {
         return false;
       }
@@ -127,7 +213,10 @@ impl Queue {
         *entry -= 1;
       }
       true
-    });
+    };
+    self.remaining.retain_mut(remap);
+    self.shuffle_history.retain_mut(remap);
+    self.shuffle_forward.retain_mut(remap);
     self.current = match self.current {
       Some(current) if current == index => {
         self.position = 0.0;
@@ -155,6 +244,8 @@ impl Queue {
     self
       .remaining
       .iter_mut()
+      .chain(&mut self.shuffle_history)
+      .chain(&mut self.shuffle_forward)
       .for_each(|index| *index = move_index(*index));
     true
   }
@@ -163,7 +254,7 @@ impl Queue {
     self.tracks = tracks;
     self.current = None;
     self.position = 0.0;
-    self.rebuild_shuffle();
+    self.reset_shuffle();
   }
 
   pub fn sync_active_playlist(&mut self) {
@@ -189,15 +280,75 @@ impl Queue {
     self
       .remaining
       .retain(|index| *index < self.tracks.len() && Some(*index) != self.current);
+    self
+      .shuffle_history
+      .retain(|index| *index < self.tracks.len());
+    self
+      .shuffle_forward
+      .retain(|index| *index < self.tracks.len());
+    self.shuffle_history.truncate(SHUFFLE_HISTORY_LIMIT);
+    self.shuffle_forward.truncate(SHUFFLE_HISTORY_LIMIT);
   }
 
-  fn rebuild_shuffle(&mut self) {
+  fn reset_shuffle(&mut self) {
+    self.shuffle_history.clear();
+    self.shuffle_forward.clear();
+    self.rebuild_remaining(self.current);
+  }
+
+  fn rebuild_remaining(&mut self, current: Option<usize>) {
     self.remaining.clear();
     if self.shuffle {
       self
         .remaining
-        .extend((0..self.tracks.len()).filter(|index| Some(*index) != self.current));
+        .extend((0..self.tracks.len()).filter(|index| Some(*index) != current));
       self.remaining.shuffle(&mut rng());
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn shuffle_queue() -> Queue {
+    let mut queue = Queue::default();
+    queue.append(["a", "b", "c", "d"].map(PathBuf::from).to_vec());
+    assert!(queue.select(2));
+    queue.set_shuffle(true);
+    queue.remaining = vec![3, 1, 0];
+    queue
+  }
+
+  #[test]
+  fn shuffle_retraces_played_tracks_before_drawing_again() {
+    let mut queue = shuffle_queue();
+    assert_eq!(queue.navigate(-1, false), None);
+    assert_eq!(queue.navigate(1, true), Some(0));
+    assert!(queue.can_previous());
+    assert_eq!(queue.navigate(-1, false), Some(2));
+    assert_eq!(queue.navigate(1, false), Some(0));
+    assert_eq!(queue.navigate(2, false), Some(3));
+    assert!(!queue.can_next());
+    assert_eq!(queue.navigate(-1, false), Some(0));
+    assert_eq!(queue.navigate(1, false), Some(3));
+    assert_eq!(queue.navigate(-2, false), Some(2));
+    assert!(!queue.can_previous());
+  }
+
+  #[test]
+  fn shuffle_navigation_survives_reordering_and_drops_removed_tracks() {
+    let mut queue = shuffle_queue();
+    assert_eq!(queue.navigate(1, false), Some(0));
+    assert_eq!(queue.navigate(1, false), Some(1));
+    assert_eq!(queue.navigate(-1, false), Some(0));
+    assert!(queue.move_track(2, 0));
+    assert!(queue.remove(2));
+    assert_eq!(queue.navigate(-1, false), Some(0));
+    assert_eq!(queue.navigate(1, false), Some(1));
+    assert_eq!(queue.navigate(1, false), Some(2));
+    queue.replace(vec![PathBuf::from("different")]);
+    assert!(queue.select(0));
+    assert!(!queue.can_previous());
   }
 }

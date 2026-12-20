@@ -8,18 +8,51 @@ use player_protocol::{Playback, Snapshot};
 use ratatui::{
   Frame,
   layout::Rect,
-  style::Color,
+  style::{Color, Modifier, Style},
   symbols::Marker,
-  widgets::canvas::{Canvas, Context, Line},
+  widgets::{
+    Paragraph,
+    canvas::{Canvas, Context, Line},
+  },
 };
 
 #[cfg(pipewire)]
-use crate::{capture::Capture, spectrum_analysis::BANDS};
-#[cfg(not(pipewire))]
-const BANDS: usize = 32;
+use crate::capture::Capture;
+use crate::spectrum_analysis::{BANDS, MAX_DB, MAX_HZ, MIN_DB, MIN_HZ};
 
 pub(super) const FRAME_INTERVAL: Duration = Duration::from_millis(25);
 const SEGMENTS: usize = 240;
+const FREQUENCY_TICKS: [(f32, &str); 6] = [
+  (MIN_HZ, "35 Hz"),
+  (100.0, "100"),
+  (500.0, "500"),
+  (1000.0, "1k"),
+  (5000.0, "5k"),
+  (MAX_HZ, "15k"),
+];
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum SpectrumMode {
+  #[default]
+  Linear,
+  Circular,
+}
+
+impl SpectrumMode {
+  pub(super) fn other(self) -> Self {
+    match self {
+      Self::Linear => Self::Circular,
+      Self::Circular => Self::Linear,
+    }
+  }
+
+  pub(super) fn title(self) -> &'static str {
+    match self {
+      Self::Linear => "Spectrum · Linear",
+      Self::Circular => "Spectrum · Circular",
+    }
+  }
+}
 
 #[derive(Clone, Copy, Default)]
 struct Spring {
@@ -121,7 +154,77 @@ impl Spectrum {
     }
   }
 
-  pub(super) fn draw(&self, frame: &mut Frame, area: Rect, color: bool) {
+  pub(super) fn draw(&self, frame: &mut Frame, area: Rect, mode: SpectrumMode, color: bool) {
+    match mode {
+      SpectrumMode::Linear => self.draw_linear(frame, area, color),
+      SpectrumMode::Circular => self.draw_circle(frame, area, color),
+    }
+  }
+
+  fn draw_linear(&self, frame: &mut Frame, area: Rect, color: bool) {
+    let show_level = area.width >= 34 && area.height >= 8;
+    let gutter = if show_level { 4 } else { 0 };
+    let plot = Rect::new(
+      area.x + gutter,
+      area.y,
+      area.width - gutter,
+      area.height - 1,
+    );
+    let segments = (usize::from(plot.width) * 2).min(480);
+    let band = |x: f64| (x * BANDS as f64 - 0.5).clamp(0.0, (BANDS - 1) as f64);
+    let level = |x| sample(&self.contour, band(x)).clamp(0.0, 1.0);
+    let canvas = Canvas::default()
+      .marker(Marker::Braille)
+      .x_bounds([0.0, 1.0])
+      .y_bounds([0.0, 1.0])
+      .paint(|context| {
+        if color && show_level {
+          for y in [0.25, 0.5, 0.75, 1.0] {
+            context.draw(&Line::new(0.0, y, 1.0, y, Color::Rgb(56, 70, 79)));
+          }
+          context.layer();
+        }
+        if color && self.echo.iter().any(|band| band.value > 0.025) {
+          let trailing = |x| (x, sample(&self.echo, band(x)).clamp(0.0, 1.0));
+          stroke(context, segments, trailing, |_| Color::Rgb(140, 107, 183));
+          context.layer();
+        }
+        stroke(
+          context,
+          segments,
+          |x| (x, level(x)),
+          |x| glow(level(x), color),
+        );
+      });
+    frame.render_widget(canvas, plot);
+
+    let muted = Style::default().add_modifier(Modifier::DIM);
+    if show_level {
+      frame.render_widget(
+        Paragraph::new("dB").style(muted),
+        Rect::new(area.x, plot.bottom(), gutter, 1),
+      );
+      for fraction in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+        let db = MIN_DB + fraction * (MAX_DB - MIN_DB);
+        let row = ((1.0 - fraction) * f32::from(plot.height - 1)).round() as u16;
+        let tick = Rect::new(area.x, area.y + row, gutter, 1);
+        frame.render_widget(Paragraph::new(format!("{db:.0}")).style(muted), tick);
+      }
+    }
+    for (index, (frequency, label)) in FREQUENCY_TICKS.into_iter().enumerate() {
+      if plot.width < 38 && !matches!(index, 0 | 3 | 5) {
+        continue;
+      }
+      let fraction = (frequency / MIN_HZ).ln() / (MAX_HZ / MIN_HZ).ln();
+      let center = (fraction * f32::from(plot.width - 1)).round() as u16;
+      let width = label.len() as u16;
+      let left = center.saturating_sub(width / 2).min(plot.width - width);
+      let tick = Rect::new(plot.x + left, plot.bottom(), width, 1);
+      frame.render_widget(Paragraph::new(label).style(muted), tick);
+    }
+  }
+
+  fn draw_circle(&self, frame: &mut Frame, area: Rect, color: bool) {
     let width = f64::from(area.width) * self.cell_aspect;
     let height = f64::from(area.height);
     let diameter = width.min(height) * 0.92;
@@ -134,40 +237,58 @@ impl Spectrum {
       .y_bounds([-y, y])
       .paint(|context| {
         let pulse = self.pulse.value.clamp(-0.15, 1.2);
-        let outer = |angle| {
-          let level = sample(&self.contour, angle);
-          0.54 + 0.13 * pulse + 0.26 * level
-        };
-        let primary = |angle| {
-          if color {
-            let glow = sample(&self.contour, angle).clamp(0.0, 1.0);
-            Color::Rgb(
-              (90.0 + 133.0 * glow) as u8,
-              (212.0 + 43.0 * glow) as u8,
-              (183.0 + 67.0 * glow) as u8,
-            )
-          } else {
-            Color::Reset
-          }
-        };
+        let level = |angle| sample(&self.contour, circle_band(angle));
+        let outer = |angle| 0.54 + 0.13 * pulse + 0.26 * level(angle);
         if self.echo.iter().any(|band| band.value > 0.025) {
-          let trailing = |angle| 0.47 + 0.27 * sample(&self.echo, angle + 0.13);
+          let trailing = |angle| 0.47 + 0.27 * sample(&self.echo, circle_band(angle + 0.13));
           let tint = if color {
             Color::Rgb(121, 86, 173)
           } else {
             Color::Reset
           };
-          stroke(context, trailing, |_| tint);
+          stroke(
+            context,
+            SEGMENTS,
+            |fraction| circle_point(fraction, trailing),
+            |_| tint,
+          );
         }
-        stroke(context, outer, primary);
+        stroke(
+          context,
+          SEGMENTS,
+          |fraction| circle_point(fraction, outer),
+          |fraction| glow(level(fraction * TAU), color),
+        );
       });
     frame.render_widget(canvas, area);
   }
 }
 
-fn sample(bands: &[Spring; BANDS], angle: f64) -> f64 {
+fn circle_band(angle: f64) -> f64 {
   // Bass starts at the bottom. Both sides curve towards the treble at the top.
-  let band = (1.0 + angle.sin()) * 0.5 * (BANDS - 1) as f64;
+  (1.0 + angle.sin()) * 0.5 * (BANDS - 1) as f64
+}
+
+fn circle_point(fraction: f64, radius: impl FnOnce(f64) -> f64) -> (f64, f64) {
+  let angle = fraction * TAU;
+  let (sin, cos) = angle.sin_cos();
+  let radius = radius(angle);
+  (radius * cos, radius * sin)
+}
+
+fn glow(level: f64, color: bool) -> Color {
+  if !color {
+    return Color::Reset;
+  }
+  let level = level.clamp(0.0, 1.0);
+  Color::Rgb(
+    (90.0 + 133.0 * level) as u8,
+    (212.0 + 43.0 * level) as u8,
+    (183.0 + 67.0 * level) as u8,
+  )
+}
+
+fn sample(bands: &[Spring; BANDS], band: f64) -> f64 {
   let index = band.floor() as usize;
   let t = band.fract();
   let a = bands[index.saturating_sub(1)].value;
@@ -179,19 +300,22 @@ fn sample(bands: &[Spring; BANDS], angle: f64) -> f64 {
   curve.clamp(-0.2, 1.15)
 }
 
-fn stroke(context: &mut Context<'_>, radius: impl Fn(f64) -> f64, color: impl Fn(f64) -> Color) {
-  let mut previous = (radius(0.0), 0.0);
-  for segment in 1..=SEGMENTS {
-    let angle = TAU * segment as f64 / SEGMENTS as f64;
-    let (sin, cos) = angle.sin_cos();
-    let r = radius(angle);
-    let next = (r * cos, r * sin);
+fn stroke(
+  context: &mut Context<'_>,
+  segments: usize,
+  point: impl Fn(f64) -> (f64, f64),
+  color: impl Fn(f64) -> Color,
+) {
+  let mut previous = point(0.0);
+  for segment in 1..=segments {
+    let fraction = segment as f64 / segments as f64;
+    let next = point(fraction);
     context.draw(&Line::new(
       previous.0,
       previous.1,
       next.0,
       next.1,
-      color(angle),
+      color(fraction),
     ));
     previous = next;
   }

@@ -12,7 +12,6 @@ mod mpris;
 mod paths;
 mod player;
 mod server;
-#[cfg(any(pipewire, test))]
 mod spectrum_analysis;
 mod tui;
 
@@ -76,6 +75,7 @@ enum Action {
     mode: LoopMode,
   },
   Shuffle {
+    #[arg(action = clap::ArgAction::Set)]
     enabled: bool,
   },
   #[command(subcommand)]
