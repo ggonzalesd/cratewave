@@ -310,7 +310,7 @@ fn serve_client(
       Command::Shutdown => match player.save() {
         Ok(()) => {
           stopping.store(true, Ordering::Relaxed);
-          Response::Ok
+          Response::OK
         }
         Err(error) => Response::Error {
           message: error.to_string(),
@@ -319,14 +319,14 @@ fn serve_client(
       command => {
         let seek = matches!(command, Command::Seek { .. } | Command::SeekRelative { .. });
         match player.handle(command) {
-          Ok(()) => {
+          Ok(response) => {
             if seek {
               subscriptions.last = None;
               if let Some(service) = mpris {
                 service.seeked(player.snapshot().position);
               }
             }
-            Response::Ok
+            response
           }
           Err(error) => Response::Error {
             message: error.to_string(),

@@ -10,7 +10,7 @@ use player_core::Filter;
 
 use crate::{
   engine::{Engine, Event},
-  media::Analyzer,
+  media::{Analyzer, inspect},
 };
 
 fn test_wave(path: &Path) -> Result<()> {
@@ -45,6 +45,14 @@ fn libav_extracts_peaks_and_finds_local_artwork() -> Result<()> {
   let cover = dir.path().join("cover.png");
   test_wave(&path)?;
   image::RgbImage::new(2, 2).save(&cover)?;
+  let info = inspect(&path);
+  assert!(info.error.is_none(), "{:?}", info.error);
+  assert_eq!(info.size, Some(fs::metadata(&path)?.len()));
+  assert_eq!(info.duration, Some(1.0));
+  assert_eq!(info.format.as_deref(), Some("wav"));
+  assert_eq!(info.codec.as_deref(), Some("pcm_s16le"));
+  assert_eq!(info.sample_rate, Some(8000));
+  assert_eq!(info.channels, Some(1));
   let analyzer = Analyzer::start(dir.path().to_path_buf());
   analyzer.request(12, path.clone());
   let (serial, media) = analyzer.results.recv_timeout(Duration::from_secs(4))?;
@@ -171,7 +179,8 @@ fn queue_and_position_survive_player_restart() -> Result<()> {
 
 #[test]
 fn editing_an_open_playlist_persists_without_saving_again() -> Result<()> {
-  use player_protocol::Command;
+  use player_protocol::{Command, Response};
+  use std::os::unix::fs::symlink;
 
   let directory = tempfile::tempdir()?;
   let first = directory.path().join("first.wav");
@@ -180,6 +189,8 @@ fn editing_an_open_playlist_persists_without_saving_again() -> Result<()> {
   for path in [&first, &second, &third] {
     test_wave(path)?;
   }
+  let alias = directory.path().join("alias.wav");
+  symlink(&first, &alias)?;
   let create_player = || {
     crate::player::Player::with_engine(
       directory.path().join("state.json"),
@@ -191,7 +202,7 @@ fn editing_an_open_playlist_persists_without_saving_again() -> Result<()> {
   for name in ["editing", "other"] {
     player.handle(Command::ImportPlaylist {
       name: name.to_owned(),
-      paths: vec![first.clone(), second.clone()],
+      paths: vec![first.clone(), alias.clone(), second.clone()],
     })?;
   }
   player.handle(Command::Enqueue {
@@ -204,11 +215,30 @@ fn editing_an_open_playlist_persists_without_saving_again() -> Result<()> {
     name: "editing".to_owned(),
   };
   player.handle(load())?;
-  player.handle(Command::Enqueue {
+  let response = player.handle(Command::Enqueue {
+    paths: vec![alias, third.clone(), third.clone()],
+    play: true,
+  })?;
+  let Response::Ok {
+    enqueue: Some(stats),
+  } = response
+  else {
+    anyhow::bail!("enqueue did not return its counts");
+  };
+  assert_eq!((stats.added, stats.duplicates), (1, 2));
+  assert_eq!(player.snapshot().current, Some(0));
+  assert_eq!(player.snapshot().playlists["editing"], 3);
+  let response = player.handle(Command::Enqueue {
     paths: vec![third.clone()],
     play: false,
   })?;
-  assert_eq!(player.snapshot().playlists["editing"], 3);
+  let Response::Ok {
+    enqueue: Some(stats),
+  } = response
+  else {
+    anyhow::bail!("enqueue did not return its counts");
+  };
+  assert_eq!((stats.added, stats.duplicates), (0, 1));
   assert_eq!(player.snapshot().playlists["other"], 2);
   player.handle(load())?;
   assert_eq!(
@@ -354,5 +384,33 @@ fn mp3_opus_and_avi_play_through_the_native_backend() -> Result<()> {
       );
     }
   }
+  Ok(())
+}
+
+#[test]
+fn enqueue_response_is_compatible_in_both_directions() -> Result<()> {
+  use player_protocol::{EnqueueStats, Response};
+
+  #[derive(serde::Deserialize)]
+  #[serde(tag = "type", rename_all = "snake_case")]
+  enum OldResponse {
+    Ok,
+  }
+
+  let new_response = Response::Ok {
+    enqueue: Some(EnqueueStats {
+      added: 1,
+      duplicates: 2,
+    }),
+  };
+  let wire = serde_json::to_string(&new_response)?;
+  assert!(matches!(
+    serde_json::from_str::<OldResponse>(&wire)?,
+    OldResponse::Ok
+  ));
+  assert!(matches!(
+    serde_json::from_str::<Response>(r#"{"type":"ok"}"#)?,
+    Response::Ok { enqueue: None }
+  ));
   Ok(())
 }

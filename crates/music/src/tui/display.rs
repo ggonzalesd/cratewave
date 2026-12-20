@@ -34,6 +34,13 @@ pub(super) struct Palette {
 }
 
 impl Palette {
+  pub(super) fn new() -> Self {
+    Self {
+      color: env::var_os("NO_COLOR").is_none(),
+      nerd: env::var_os("MUSIC_ICONS").is_some_and(|value| value == "nerd"),
+    }
+  }
+
   fn icon(&self, nerd: &'static str, unicode: &'static str) -> &'static str {
     if self.nerd { nerd } else { unicode }
   }
@@ -75,10 +82,7 @@ pub(super) fn draw(
     area.width.saturating_sub(u16::from(area.width >= 32) * 4),
     area.height,
   );
-  let palette = Palette {
-    color: env::var_os("NO_COLOR").is_none(),
-    nerd: env::var_os("MUSIC_ICONS").is_some_and(|value| value == "nerd"),
-  };
+  let palette = Palette::new();
   let compact = area.width < 72 || area.height < 12;
   let visualizing = view.spectrum.is_some();
   let wave_height = match area.height {
@@ -115,6 +119,9 @@ pub(super) fn draw(
     "Cratewave",
     palette.accent().add_modifier(Modifier::BOLD),
   )];
+  if view.direct {
+    heading.push(Span::styled("   Single file", palette.muted()));
+  }
   if view.disconnected {
     heading.push(Span::raw("  ·  Disconnected"));
   } else if let Some(state) = state {
@@ -125,6 +132,7 @@ pub(super) fn draw(
       ));
     }
     if compact
+      && !view.direct
       && view.spectrum.is_none()
       && let Some(path) = state.current.and_then(|index| state.tracks.get(index))
     {
@@ -148,6 +156,11 @@ pub(super) fn draw(
   let list = if let Some(spectrum) = &view.spectrum {
     draw_spectrum(frame, body, spectrum, view.spectrum_mode, state, &palette);
     Rect::default()
+  } else if view.direct {
+    if let Some(state) = state {
+      draw_details(frame, state, body, art, &palette);
+    }
+    Rect::default()
   } else {
     if let Some(state) = state
       && !details.is_empty()
@@ -157,7 +170,7 @@ pub(super) fn draw(
     draw_list(frame, view, state, list, &palette)
   };
   if let Some(state) = state {
-    draw_controls(frame, state, controls, &palette);
+    draw_controls(frame, state, controls, view.direct, &palette);
   }
   let wave = state.map_or(Rect::default(), |state| {
     draw_timeline(frame, state, view.position(state), timeline, &palette)
@@ -190,6 +203,14 @@ pub(super) fn draw(
         ("Space", "Play/pause"),
         ("?", "Keys"),
       ]
+    } else if view.direct {
+      &[
+        ("v", "Spectrum"),
+        ("Space", "Play/pause"),
+        ("+ / −", "Volume"),
+        ("i", "Info"),
+        ("?", "Keys"),
+      ]
     } else if view.playlists {
       &[
         ("v", "Spectrum"),
@@ -203,6 +224,7 @@ pub(super) fn draw(
         ("v", "Spectrum"),
         ("Space", "Play/pause"),
         ("a", "Add"),
+        ("i", "Info"),
         ("c", "Copy"),
         ("?", "Keys"),
       ]
@@ -228,6 +250,9 @@ pub(super) fn draw(
   }
   if let Some(editor) = &view.equalizer {
     dialogs::draw_equalizer(frame, area, editor, &palette);
+  }
+  if let Some(dialog) = &mut view.info_dialog {
+    dialogs::draw_file_info(frame, area, dialog, &palette);
   }
   if let Some(dialog) = &mut view.playlist_dialog {
     dialogs::draw_playlist_dialog(frame, area, dialog, &palette);
@@ -433,7 +458,7 @@ fn draw_details(
   );
 }
 
-fn draw_controls(frame: &mut Frame, state: &Snapshot, area: Rect, palette: &Palette) {
+fn draw_controls(frame: &mut Frame, state: &Snapshot, area: Rect, direct: bool, palette: &Palette) {
   let (eq, eq_active) = match (state.equalizer, state.filter) {
     (Some(gains), _) => ("Custom", gains.iter().any(|gain| *gain != 0)),
     (None, Filter::Off) => ("Off", false),
@@ -471,21 +496,23 @@ fn draw_controls(frame: &mut Frame, state: &Snapshot, area: Rect, palette: &Pale
     Span::raw("  "),
     item(palette.icon("\u{f1de} ", ""), format!("EQ {eq}"), eq_active),
   ];
-  let playback_modes = [
-    item(
-      palette.icon("\u{f01e} ", ""),
-      format!("Repeat {repeat}"),
-      state.repeat != Repeat::Off,
-    ),
-    Span::raw("  "),
-    item(
-      palette.icon("\u{f074} ", ""),
-      format!("Shuffle {}", if state.shuffle { "On" } else { "Off" }),
-      state.shuffle,
-    ),
-  ];
+  let mut playback_modes = vec![item(
+    palette.icon("\u{f01e} ", ""),
+    format!("Repeat {repeat}"),
+    state.repeat != Repeat::Off,
+  )];
+  if !direct {
+    playback_modes.extend([
+      Span::raw("  "),
+      item(
+        palette.icon("\u{f074} ", ""),
+        format!("Shuffle {}", if state.shuffle { "On" } else { "Off" }),
+        state.shuffle,
+      ),
+    ]);
+  }
   let lines = if area.height > 1 {
-    vec![Line::from(audio), Line::from(Vec::from(playback_modes))]
+    vec![Line::from(audio), Line::from(playback_modes)]
   } else {
     audio.push(Span::raw("  "));
     audio.extend(playback_modes);
@@ -605,7 +632,7 @@ pub(super) fn clean(text: &str) -> String {
     .collect()
 }
 
-fn minutes(seconds: f64) -> String {
+pub(super) fn minutes(seconds: f64) -> String {
   let seconds = seconds.max(0.0) as u64;
   format!("{}:{:02}", seconds / 60, seconds % 60)
 }

@@ -4,7 +4,7 @@ use std::{
   fs,
   hash::{Hash, Hasher},
   path::{Path, PathBuf},
-  slice,
+  ptr, slice,
   sync::mpsc::{self, Receiver, Sender},
   thread,
 };
@@ -45,6 +45,45 @@ impl Analyzer {
 }
 
 #[derive(Default)]
+pub struct FileInfo {
+  pub size: Option<u64>,
+  pub duration: Option<f64>,
+  pub format: Option<String>,
+  pub codec: Option<String>,
+  pub sample_rate: Option<i32>,
+  pub channels: Option<i32>,
+  pub title: Option<String>,
+  pub artist: Option<String>,
+  pub album: Option<String>,
+  pub error: Option<String>,
+}
+
+pub fn inspect(path: &Path) -> FileInfo {
+  let mut info = FileInfo::default();
+  let result = (|| -> Result<()> {
+    let metadata = fs::metadata(path)?;
+    ensure!(metadata.is_file(), "The path no longer points to a file");
+    info.size = Some(metadata.len());
+    let path = CString::new(path.as_os_str().as_encoded_bytes())?;
+    let mut native = NativeMedia::default();
+    // SAFETY: A zero count requests metadata only. The bridge never reads the null bins pointer.
+    let status = unsafe { music_media_read(path.as_ptr(), &mut native, ptr::null_mut(), 0) };
+    ensure!(status >= 0, "Could not read media metadata");
+    info.duration = (native.duration_us > 0).then_some(native.duration_us as f64 / 1_000_000.0);
+    info.sample_rate = (native.sample_rate > 0).then_some(native.sample_rate);
+    info.channels = (native.channels > 0).then_some(native.channels);
+    info.format = native.text(native.format);
+    info.codec = native.text(native.codec);
+    info.title = native.text(native.title);
+    info.artist = native.text(native.artist);
+    info.album = native.text(native.album);
+    Ok(())
+  })();
+  info.error = result.err().map(|error| error.to_string());
+  info
+}
+
+#[derive(Default)]
 #[repr(C)]
 struct NativeMedia {
   title: *mut c_char,
@@ -52,6 +91,11 @@ struct NativeMedia {
   album: *mut c_char,
   cover: *mut u8,
   cover_size: usize,
+  format: *const c_char,
+  codec: *const c_char,
+  duration_us: i64,
+  sample_rate: c_int,
+  channels: c_int,
 }
 
 unsafe extern "C" {
@@ -65,11 +109,11 @@ unsafe extern "C" {
 }
 
 impl NativeMedia {
-  fn tag(&self, text: *const c_char) -> Option<String> {
+  fn text(&self, text: *const c_char) -> Option<String> {
     if text.is_null() {
       return None;
     }
-    // SAFETY: The only callers pass tag pointers owned by self and allocated as C strings.
+    // SAFETY: Callers pass a tag owned by self or a static libav format/codec name.
     Some(
       unsafe { CStr::from_ptr(text) }
         .to_string_lossy()
@@ -134,9 +178,9 @@ fn analyze(path: &Path, cache: &Path) -> Result<Media> {
     Some(destination)
   });
   let mut media = Media {
-    title: native.tag(native.title),
-    artist: native.tag(native.artist),
-    album: native.tag(native.album),
+    title: native.text(native.title),
+    artist: native.text(native.artist),
+    album: native.text(native.album),
     cover: embedded,
     waveform,
   };
