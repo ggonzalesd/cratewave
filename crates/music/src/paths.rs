@@ -161,7 +161,7 @@ pub fn executable_id() -> Option<[u64; 2]> {
 }
 
 pub fn write_atomic(destination: &Path, data: &[u8]) -> Result<()> {
-  let temp = destination.with_extension("tmp");
+  let temp = destination.with_added_extension(format!("{}.tmp", std::process::id()));
   fs::write(&temp, data)?;
   fs::rename(&temp, destination)?;
   Ok(())

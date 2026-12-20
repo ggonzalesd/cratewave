@@ -228,23 +228,44 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette:
     ("/", "Search tracks"),
     ("Tab", "Browse playlists"),
   ];
-  let mut rows = vec![(
-    "Playback",
-    &[
-      ("Space", "Play or pause"),
+  let mut playback = vec![
+    ("Space", "Play or pause"),
+    ("← / →", "Seek by five seconds"),
+    ("Home / End", "Jump to start or end"),
+  ];
+  if view.direct {
+    playback.push(("r", "Repeat file"));
+  } else {
+    playback.extend([
       ("n / p", "Next or previous track · taps group"),
-      ("← / →", "Seek by five seconds"),
-      ("Home / End", "Jump to start or end"),
       ("r / z", "Repeat / shuffle"),
-    ][..],
-  )];
+    ]);
+  }
+  let mut rows = vec![("Playback", playback.as_slice())];
+  let return_label = if view.direct {
+    "Return to the file"
+  } else {
+    "Return to the library"
+  };
+  let quit_label = if view.direct {
+    "Close player"
+  } else {
+    "Detach"
+  };
+  let spectrum = [
+    ("m", "Switch linear / circular view"),
+    ("v / Esc", return_label),
+    ("q", quit_label),
+  ];
   if view.spectrum.is_some() {
+    rows.push(("Live spectrum", spectrum.as_slice()));
+  } else if view.direct {
     rows.push((
-      "Live spectrum",
+      "File",
       &[
-        ("m", "Switch linear / circular view"),
-        ("v / Esc", "Return to the library"),
-        ("q", "Detach"),
+        ("i", "Inspect file"),
+        ("v", "Open live spectrum"),
+        ("q", "Close player"),
       ][..],
     ));
   } else {

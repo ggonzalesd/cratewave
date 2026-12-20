@@ -147,6 +147,7 @@ impl Action {
 
 #[derive(Default)]
 pub(super) struct View {
+  pub(super) direct: bool,
   pub(super) list: ListState,
   pub(super) playlists: bool,
   pub(super) prompt: Option<Prompt>,
@@ -165,6 +166,13 @@ pub(super) struct View {
 }
 
 impl View {
+  pub(super) fn new(direct: bool) -> Self {
+    Self {
+      direct,
+      ..Self::default()
+    }
+  }
+
   pub(super) fn modal(&self) -> bool {
     self.help
       || self.equalizer.is_some()
@@ -341,16 +349,21 @@ impl View {
       self.spectrum_mode = self.spectrum_mode.other();
       return None;
     }
-    if key.code == KeyCode::Char('s')
+    if !self.direct
+      && key.code == KeyCode::Char('s')
       && self.spectrum.is_none()
       && let Some(name) = state.and_then(|state| state.active_playlist.clone())
     {
       return Some(Action::Command(Command::Save { name }));
     }
     let input = match key.code {
-      KeyCode::Char('a') if !self.playlists && self.spectrum.is_none() => Some(Input::Add),
-      KeyCode::Char('s' | 'S') if self.spectrum.is_none() => Some(Input::Save),
-      KeyCode::Char('/') if !self.playlists && self.spectrum.is_none() => Some(Input::Search),
+      KeyCode::Char('a') if !self.direct && !self.playlists && self.spectrum.is_none() => {
+        Some(Input::Add)
+      }
+      KeyCode::Char('s' | 'S') if !self.direct && self.spectrum.is_none() => Some(Input::Save),
+      KeyCode::Char('/') if !self.direct && !self.playlists && self.spectrum.is_none() => {
+        Some(Input::Search)
+      }
       KeyCode::Char('?') => {
         self.help = true;
         self.help_scroll = 0;
@@ -379,19 +392,32 @@ impl View {
       KeyCode::Char('+' | '=') => Some(Action::Volume(5.0)),
       KeyCode::Char('-') => Some(Action::Volume(-5.0)),
       KeyCode::Char('f') => Some(Action::CycleFilter),
+      KeyCode::Char('r') if self.direct => Some(Action::Command(Command::Repeat {
+        mode: if state.repeat == Repeat::Off {
+          Repeat::Track
+        } else {
+          Repeat::Off
+        },
+      })),
       KeyCode::Char('r') => Some(Action::CycleRepeat),
-      KeyCode::Char('z') => Some(Action::ToggleShuffle),
+      KeyCode::Char('z') if !self.direct => Some(Action::ToggleShuffle),
       KeyCode::Home => self.seek(0.0, state).map(Action::Command),
       KeyCode::End => self.seek(1.0, state).map(Action::Command),
       KeyCode::Char(' ') => Some(Action::Command(Command::Toggle)),
-      KeyCode::Char('n') => Some(Action::Command(Command::Next)),
-      KeyCode::Char('p') => Some(Action::Command(Command::Previous)),
+      KeyCode::Char('n') if !self.direct => Some(Action::Command(Command::Next)),
+      KeyCode::Char('p') if !self.direct => Some(Action::Command(Command::Previous)),
       KeyCode::Left => Some(Action::Command(Command::SeekRelative { seconds: -5.0 })),
       KeyCode::Right => Some(Action::Command(Command::SeekRelative { seconds: 5.0 })),
       _ => None,
     };
     if action.is_some() || self.spectrum.is_some() {
       return action;
+    }
+    if self.direct {
+      if key.code == KeyCode::Char('i') {
+        return self.inspect(state.tracks.get(state.current?)?.clone());
+      }
+      return None;
     }
     let cursor = self.list.selected().unwrap_or_default();
     let visible = self.visible(state);
@@ -404,8 +430,7 @@ impl View {
     };
     if key.code == KeyCode::Char('i') && !self.playlists {
       let path = state.tracks.get(index?)?.clone();
-      self.info_dialog = Some(InfoDialog::new(path.clone()));
-      return Some(Action::Inspect(path));
+      return self.inspect(path);
     }
     match key.code {
       KeyCode::Esc if !self.query.is_empty() && !self.playlists => {
@@ -477,5 +502,10 @@ impl View {
       _ => None,
     }
     .map(Action::Command)
+  }
+
+  fn inspect(&mut self, path: PathBuf) -> Option<Action> {
+    self.info_dialog = Some(InfoDialog::new(path.clone()));
+    Some(Action::Inspect(path))
   }
 }

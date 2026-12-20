@@ -21,7 +21,7 @@ pub struct Player {
   queue: Queue,
   engine: Engine,
   analyzer: Analyzer,
-  storage: PathBuf,
+  storage: Option<PathBuf>,
   playback: Playback,
   duration: Option<f64>,
   media: Media,
@@ -39,7 +39,7 @@ impl Player {
     Self::with_engine(storage, cache, Engine::start()?)
   }
 
-  pub(crate) fn with_engine(storage: PathBuf, cache: PathBuf, mut engine: Engine) -> Result<Self> {
+  pub(crate) fn with_engine(storage: PathBuf, cache: PathBuf, engine: Engine) -> Result<Self> {
     let mut queue: Queue = match fs::read(&storage) {
       Ok(data) => serde_json::from_slice(&data)
         .with_context(|| format!("cannot read saved state at {}", storage.display()))?,
@@ -47,13 +47,36 @@ impl Player {
       Err(error) => return Err(error.into()),
     };
     queue.normalize();
+    let mut player = Self::with_queue(queue, Some(storage), cache, engine)?;
+    if let Some(index) = player.queue.current
+      && let Err(error) = player.open(index, true, player.queue.position)
+    {
+      player.error = Some(error.to_string());
+    }
+    Ok(player)
+  }
+
+  pub fn direct(path: PathBuf, cache: PathBuf) -> Result<Self> {
+    let mut queue = Queue::default();
+    queue.append(vec![path]);
+    let mut player = Self::with_queue(queue, None, cache, Engine::start()?)?;
+    player.open(0, false, 0.0)?;
+    Ok(player)
+  }
+
+  fn with_queue(
+    queue: Queue,
+    storage: Option<PathBuf>,
+    cache: PathBuf,
+    mut engine: Engine,
+  ) -> Result<Self> {
     engine.property(c"volume", &queue.volume.to_string())?;
     if let Some(gains) = queue.equalizer {
       engine.set_equalizer(gains)?;
     } else {
       engine.set_filter(queue.filter)?;
     }
-    let mut player = Self {
+    Ok(Self {
       queue,
       engine,
       analyzer: Analyzer::start(cache),
@@ -68,13 +91,7 @@ impl Player {
       error: None,
       saved_at: Instant::now(),
       executable: executable_id(),
-    };
-    if let Some(index) = player.queue.current
-      && let Err(error) = player.open(index, true, player.queue.position)
-    {
-      player.error = Some(error.to_string());
-    }
-    Ok(player)
+    })
   }
 
   pub fn snapshot(&self) -> Snapshot {
@@ -310,7 +327,7 @@ impl Player {
   fn edit_queue(&mut self, edit: impl FnOnce(&mut Queue) -> Result<()>) -> Result<()> {
     let mut queue = self.queue.clone();
     edit(&mut queue)?;
-    write_atomic(&self.storage, &serde_json::to_vec_pretty(&queue)?)?;
+    self.write_queue(&queue)?;
     self.queue = queue;
     self.saved_at = Instant::now();
     Ok(())
@@ -383,8 +400,15 @@ impl Player {
   }
 
   pub fn save(&mut self) -> Result<()> {
-    write_atomic(&self.storage, &serde_json::to_vec_pretty(&self.queue)?)?;
+    self.write_queue(&self.queue)?;
     self.saved_at = Instant::now();
+    Ok(())
+  }
+
+  fn write_queue(&self, queue: &Queue) -> Result<()> {
+    if let Some(storage) = &self.storage {
+      write_atomic(storage, &serde_json::to_vec_pretty(queue)?)?;
+    }
     Ok(())
   }
 

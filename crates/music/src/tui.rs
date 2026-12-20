@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod dialogs;
+mod direct;
 mod display;
-mod single;
 mod spectrum;
 mod state;
 mod waveform;
@@ -74,7 +74,7 @@ impl Drop for Screen {
   }
 }
 
-pub use single::play_file;
+pub use direct::play_file;
 
 fn has_terminal() -> bool {
   io::stdin().is_terminal() && io::stdout().is_terminal()
@@ -96,9 +96,28 @@ enum Update {
   PlaylistOpened,
   Cover(PathBuf, Option<RgbImage>),
   FileInfo(PathBuf, FileInfo),
+  Finished(Result<()>),
 }
 
 pub fn run(socket: &Path) -> Result<()> {
+  run_ui(false, |input, output| {
+    let command_socket = socket.to_owned();
+    let command_output = output.clone();
+    thread::Builder::new()
+      .name("music-tui-commands".to_owned())
+      .spawn(move || send_commands(&command_socket, input, &command_output))?;
+    let watch_socket = socket.to_owned();
+    thread::Builder::new()
+      .name("music-tui-state".to_owned())
+      .spawn(move || watch(&watch_socket, &output))?;
+    Ok(())
+  })
+}
+
+fn run_ui(
+  direct: bool,
+  connect: impl FnOnce(Receiver<Action>, SyncSender<Update>) -> Result<()>,
+) -> Result<()> {
   let mut screen = Screen::enter()?;
   let (commands, input) = mpsc::sync_channel(COMMAND_CAPACITY);
   let (output, updates) = mpsc::sync_channel(COMMAND_CAPACITY);
@@ -106,16 +125,8 @@ pub fn run(socket: &Path) -> Result<()> {
   thread::Builder::new()
     .name("music-tui-input".to_owned())
     .spawn(move || read_terminal(&terminal_output))?;
-  let command_socket = socket.to_owned();
-  let command_output = output.clone();
-  thread::Builder::new()
-    .name("music-tui-commands".to_owned())
-    .spawn(move || send_commands(&command_socket, input, &command_output))?;
-  let watch_socket = socket.to_owned();
-  thread::Builder::new()
-    .name("music-tui-state".to_owned())
-    .spawn(move || watch(&watch_socket, &output))?;
-  let mut view = View::default();
+  connect(input, output)?;
+  let mut view = View::new(direct);
   let executable = executable_id();
   let mut state: Option<Box<Snapshot>> = None;
   let mut art: Option<(PathBuf, Option<RgbImage>)> = None;
@@ -170,12 +181,13 @@ pub fn run(socket: &Path) -> Result<()> {
       Err(RecvTimeoutError::Timeout) => continue,
       Err(RecvTimeoutError::Disconnected) => bail!("player and terminal event readers closed"),
       Ok(Update::Terminal(event)) => event?,
+      Ok(Update::Finished(result)) => return result,
       Ok(Update::State(snapshot)) => {
         if view.disconnected {
           view.notice = None;
           view.disconnected = false;
         }
-        view.server_update = !build_matches(&snapshot, executable);
+        view.server_update = !direct && !build_matches(&snapshot, executable);
         view.accept(&snapshot);
         state = Some(snapshot);
         dirty = true;
@@ -217,6 +229,7 @@ pub fn run(socket: &Path) -> Result<()> {
       Event::Key(key) if key.kind != KeyEventKind::Release => {
         let quit = (key.code == KeyCode::Char('c')
           && key.modifiers.contains(KeyModifiers::CONTROL))
+          || (direct && key.code == KeyCode::Char('q'))
           || (view.prompt.is_none()
             && !view.modal()
             && (key.code == KeyCode::Char('q')
@@ -332,69 +345,83 @@ fn read_terminal(output: &SyncSender<Update>) {
 
 fn send_commands(socket: &Path, commands: Receiver<Action>, output: &SyncSender<Update>) {
   for action in commands {
-    if let Action::Inspect(path) = action {
-      let info = media::inspect(&path);
-      if output.send(Update::FileInfo(path, info)).is_err() {
-        break;
-      }
-      continue;
-    }
-    let result = action.resolve(|| ipc::status(socket)).and_then(|command| {
-      let (command, notice) = match command {
+    if !dispatch(action, output, |action| {
+      let command = action.resolve(|| ipc::status(socket))?;
+      run_command(command, |command| match command {
         Command::Skip { offset } => {
           send_skip(socket, offset)?;
-          return Ok(None);
+          Ok(Response::OK)
         }
-        command @ Command::Load { .. } => {
-          ipc::send(socket, command)?;
-          return Ok(Some(Update::PlaylistOpened));
-        }
-        Command::Enqueue { paths, play } => {
-          let paths = media_files(paths, &env::current_dir()?)?;
-          let response = ipc::send(socket, Command::Enqueue { paths, play })?;
-          let notice = match response {
-            Response::Ok {
-              enqueue: Some(stats),
-            } if stats.duplicates == 0 => {
-              format!("Tracks added: {}", stats.added)
-            }
-            Response::Ok {
-              enqueue: Some(stats),
-            } => {
-              format!(
-                "Tracks added: {} · Already present: {}",
-                stats.added, stats.duplicates
-              )
-            }
-            _ => "Tracks submitted".to_owned(),
-          };
-          return Ok(Some(Update::CommandNotice(notice)));
-        }
-        Command::Save { name } => {
-          let notice = format!("Playlist saved · {name}");
-          (Command::Save { name }, Some(notice))
-        }
-        Command::CopyToPlaylist { path, name } => {
-          let notice = format!("Track added to {name}");
-          (Command::CopyToPlaylist { path, name }, Some(notice))
-        }
-        Command::Delete { name } => {
-          let notice = format!("Playlist removed · {name}");
-          (Command::Delete { name }, Some(notice))
-        }
-        command @ Command::Equalizer { .. } => (command, Some("Equalizer applied".to_owned())),
-        command => (command, None),
-      };
-      ipc::send(socket, command)?;
-      Ok(notice.map(Update::CommandNotice))
-    });
-    let update = result.unwrap_or_else(|error| Some(Update::CommandNotice(error.to_string())));
-    if let Some(update) = update
-      && output.send(update).is_err()
-    {
+        command => ipc::send(socket, command),
+      })
+    }) {
       break;
     }
   }
+}
+
+fn dispatch(
+  action: Action,
+  output: &SyncSender<Update>,
+  run: impl FnOnce(Action) -> Result<Option<Update>>,
+) -> bool {
+  let update = match action {
+    Action::Inspect(path) => {
+      let info = media::inspect(&path);
+      Some(Update::FileInfo(path, info))
+    }
+    action => run(action).unwrap_or_else(|error| Some(Update::CommandNotice(error.to_string()))),
+  };
+  update.is_none_or(|update| output.send(update).is_ok())
+}
+
+fn run_command(
+  command: Command,
+  send: impl FnOnce(Command) -> Result<Response>,
+) -> Result<Option<Update>> {
+  let (command, notice) = match command {
+    command @ Command::Load { .. } => {
+      send(command)?;
+      return Ok(Some(Update::PlaylistOpened));
+    }
+    Command::Enqueue { paths, play } => {
+      let paths = media_files(paths, &env::current_dir()?)?;
+      let response = send(Command::Enqueue { paths, play })?;
+      let notice = match response {
+        Response::Ok {
+          enqueue: Some(stats),
+        } if stats.duplicates == 0 => {
+          format!("Tracks added: {}", stats.added)
+        }
+        Response::Ok {
+          enqueue: Some(stats),
+        } => {
+          format!(
+            "Tracks added: {} · Already present: {}",
+            stats.added, stats.duplicates
+          )
+        }
+        _ => "Tracks submitted".to_owned(),
+      };
+      return Ok(Some(Update::CommandNotice(notice)));
+    }
+    Command::Save { name } => {
+      let notice = format!("Playlist saved · {name}");
+      (Command::Save { name }, Some(notice))
+    }
+    Command::CopyToPlaylist { path, name } => {
+      let notice = format!("Track added to {name}");
+      (Command::CopyToPlaylist { path, name }, Some(notice))
+    }
+    Command::Delete { name } => {
+      let notice = format!("Playlist removed · {name}");
+      (Command::Delete { name }, Some(notice))
+    }
+    command @ Command::Equalizer { .. } => (command, Some("Equalizer applied".to_owned())),
+    command => (command, None),
+  };
+  send(command)?;
+  Ok(notice.map(Update::CommandNotice))
 }
 
 fn send_skip(socket: &Path, offset: i16) -> Result<()> {

@@ -62,7 +62,9 @@ cratewave shutdown
 `cratewave ./audios/tema.mp3` reproduce un archivo en primer plano con su
 propia instancia. Termina al llegar al final o al pulsar `q`. Usa Espacio
 para pausar, las flechas para saltar cinco segundos e `i` para ver la
-información del archivo. Si el servidor está reproduciendo otra pista, ambas
+información del archivo. Usa la misma forma de onda interactiva, espectro
+(`v`), volumen (`+/-`) y ecualizador (`e/f`) de la TUI del servidor. Si el
+servidor está reproduciendo otra pista, ambas
 pueden sonar a la vez. `cratewave play archivo.mp3` usa la cola del servidor.
 
 AVI y otros contenedores de video se abren en modo audio. La cola, las listas
