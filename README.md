@@ -66,6 +66,16 @@ las etiquetas del archivo y junto a él, por ejemplo en `cover.jpg` o
 `←/→` para ajustar la ganancia entre −12 y +12 dB, `0` para aplanar la curva y
 `Enter` para aplicar los cambios. `f` selecciona un preset.
 
+Desde la vista de pistas, `c` copia la pista seleccionada a otra playlist.
+`1`–`5` le asigna estrellas y `0` quita la puntuación. La puntuación se guarda
+por ruta de archivo y aparece en cualquier playlist que contenga esa pista.
+En el catálogo, `d` pide confirmación para borrar la playlist. Al quitar
+pistas y playlists, los archivos de audio siguen en disco.
+
+Si tu terminal usa una Nerd Font Mono, abre la TUI con
+`MUSIC_ICONS=nerd music` para activar los iconos. La barra inferior muestra
+el estado de reproducción, volumen, EQ, repetición y reproducción aleatoria.
+
 ## Quickshell
 
 `Quickshell.Services.Mpris.Mpris.players` descubre el reproductor mientras el
@@ -86,3 +96,6 @@ recurre a consultas periódicas si se conecta a un servidor anterior.
 Para aplicar un EQ personalizado, envía
 `{"version":1,"command":{"type":"equalizer","gains":[0,0,0,0,0]}}`.
 Las ganancias en dB corresponden a 80, 250, 1000, 4000 y 12000 Hz.
+Los comandos `copy_to_playlist` y `set_rating` reciben `path` con la ruta
+de una pista de la cola. El primero recibe `name` con la playlist de destino.
+El segundo recibe `rating` de 1 a 5 o `null` para quitar la puntuación.

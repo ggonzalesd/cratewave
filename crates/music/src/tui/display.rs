@@ -1,17 +1,17 @@
 use std::{env, path::Path};
 
 use image::{ImageReader, RgbImage, imageops::FilterType};
-use player_core::{EQ_FREQUENCIES, EQ_MAX_GAIN};
+use player_core::{Filter, Repeat};
 use player_protocol::{Playback, Snapshot};
 use ratatui::{
   Frame,
   layout::{Constraint, Layout, Rect},
   style::{Color, Modifier, Style},
   text::{Line, Span},
-  widgets::{Block, BorderType, Clear, List, ListItem, Paragraph, Wrap},
+  widgets::{List, ListItem, Paragraph, Wrap},
 };
 
-use super::state::{EqEditor, View};
+use super::{dialogs, state::View};
 use crate::player::title;
 
 const COVER_WIDTH: u16 = 16;
@@ -23,12 +23,17 @@ pub(super) struct Areas {
   pub(super) wave: Rect,
 }
 
-struct Palette {
+pub(super) struct Palette {
   color: bool,
+  nerd: bool,
 }
 
 impl Palette {
-  fn accent(&self) -> Style {
+  fn icon(&self, nerd: &'static str, unicode: &'static str) -> &'static str {
+    if self.nerd { nerd } else { unicode }
+  }
+
+  pub(super) fn accent(&self) -> Style {
     if self.color {
       Style::default().fg(Color::Rgb(106, 228, 190))
     } else {
@@ -36,11 +41,11 @@ impl Palette {
     }
   }
 
-  fn muted(&self) -> Style {
+  pub(super) fn muted(&self) -> Style {
     Style::default().add_modifier(Modifier::DIM)
   }
 
-  fn selection(&self) -> Style {
+  pub(super) fn selection(&self) -> Style {
     if self.color {
       Style::default()
         .bg(Color::Rgb(35, 59, 57))
@@ -67,6 +72,7 @@ pub(super) fn draw(
   );
   let palette = Palette {
     color: env::var_os("NO_COLOR").is_none(),
+    nerd: env::var_os("MUSIC_ICONS").is_some_and(|value| value == "nerd"),
   };
   let compact = area.width < 72 || area.height < 12;
   let wave_height = if area.height >= 16 {
@@ -76,9 +82,15 @@ pub(super) fn draw(
   } else {
     0
   };
-  let [header, body, timeline, footer] = Layout::vertical([
+  let control_height = match area.height {
+    0..=6 => 0,
+    _ if area.width < 68 => 2,
+    _ => 1,
+  };
+  let [header, body, controls, timeline, footer] = Layout::vertical([
     Constraint::Length(if area.height >= 15 { 2 } else { 1 }),
     Constraint::Min(0),
+    Constraint::Length(control_height),
     Constraint::Length(wave_height),
     Constraint::Length(1),
   ])
@@ -98,15 +110,16 @@ pub(super) fn draw(
   if view.disconnected {
     heading.push(Span::raw("  ·  Disconnected"));
   } else if let Some(state) = state {
-    heading.push(Span::styled(
-      format!("   {}", playback(state.playback)),
-      palette.muted(),
-    ));
+    if control_height == 0 {
+      heading.push(Span::styled(
+        format!("   {}", playback(state.playback)),
+        palette.muted(),
+      ));
+    }
     if compact && let Some(path) = state.current.and_then(|index| state.tracks.get(index)) {
       heading.push(Span::raw(format!(
-        "  {}  ·  {:.0}%",
-        clean(&title(&state.media, path)),
-        state.volume
+        "  {}",
+        clean(&title(&state.media, path))
       )));
     }
     if view.server_update && !compact {
@@ -121,6 +134,9 @@ pub(super) fn draw(
     && !details.is_empty()
   {
     draw_details(frame, state, details, art, &palette);
+  }
+  if let Some(state) = state {
+    draw_controls(frame, state, controls, &palette);
   }
   let wave = state.map_or(Rect::default(), |state| {
     draw_timeline(frame, state, view.position(state), timeline, &palette)
@@ -146,30 +162,45 @@ pub(super) fn draw(
       0,
     )
   } else {
+    let keys = if view.playlists {
+      [
+        ("Enter", "Open"),
+        ("d", "Remove list"),
+        ("Tab", "Tracks"),
+        ("?", "Keys"),
+      ]
+    } else {
+      [
+        ("Space", "Play/pause"),
+        ("a", "Add"),
+        ("c", "Copy"),
+        ("?", "Keys"),
+      ]
+    };
     (
-      Line::from(vec![
-        Span::styled("Space ", palette.accent()),
-        Span::raw("Play    "),
-        Span::styled("a ", palette.accent()),
-        Span::raw("Add    "),
-        Span::styled("s ", palette.accent()),
-        Span::raw("Save    "),
-        Span::styled("/ ", palette.accent()),
-        Span::raw("Search    "),
-        Span::styled("? ", palette.accent()),
-        Span::raw("Keys    "),
-        Span::styled("q ", palette.accent()),
-        Span::raw("Detach"),
-      ]),
+      Line::from(
+        keys
+          .into_iter()
+          .flat_map(|(key, label)| {
+            [
+              Span::styled(key, palette.accent()),
+              Span::raw(format!(" {label}    ")),
+            ]
+          })
+          .collect::<Vec<_>>(),
+      ),
       0,
     )
   };
   frame.render_widget(Paragraph::new(footer_text).scroll((0, scroll)), footer);
   if view.help {
-    draw_help(frame, area, &palette);
+    dialogs::draw_help(frame, area, view, &palette);
   }
   if let Some(editor) = &view.equalizer {
-    draw_equalizer(frame, area, editor, &palette);
+    dialogs::draw_equalizer(frame, area, editor, &palette);
+  }
+  if let Some(dialog) = &mut view.playlist_dialog {
+    dialogs::draw_playlist_dialog(frame, area, dialog, &palette);
   }
   Areas { list, wave }
 }
@@ -217,17 +248,29 @@ fn draw_list(
               .to_string_lossy()
               .into_owned()
           };
-          ListItem::new(Line::from(vec![
-            Span::styled(if current { "▶ " } else { "  " }, palette.accent()),
-            Span::styled(
-              clean(&label),
-              if current {
-                palette.accent()
-              } else {
-                Style::default()
-              },
-            ),
-          ]))
+          let mut row = vec![Span::styled(
+            if current {
+              palette.icon("\u{f04b} ", "▶ ")
+            } else {
+              "  "
+            },
+            palette.accent(),
+          )];
+          if let Some(rating) = state.ratings.get(path) {
+            row.push(Span::styled(
+              format!("{}{}  ", palette.icon("\u{f005}", "★"), rating),
+              palette.accent(),
+            ));
+          }
+          row.push(Span::styled(
+            clean(&label),
+            if current {
+              palette.accent()
+            } else {
+              Style::default()
+            },
+          ));
+          ListItem::new(Line::from(row))
         })
         .collect()
     }
@@ -295,12 +338,11 @@ fn draw_details(
     .map(String::as_str)
     .collect::<Vec<_>>()
     .join("  ·  ");
-  let show_cover = art.is_some() && area.width >= COVER_WIDTH && area.height >= COVER_HEIGHT + 6;
-  let [heading, cover, details, controls] = Layout::vertical([
+  let show_cover = art.is_some() && area.width >= COVER_WIDTH && area.height >= COVER_HEIGHT + 4;
+  let [heading, cover, details] = Layout::vertical([
     Constraint::Length(1),
     Constraint::Length(if show_cover { COVER_HEIGHT + 1 } else { 0 }),
     Constraint::Min(0),
-    Constraint::Length(area.height.saturating_sub(3).min(2)),
   ])
   .areas(area);
   frame.render_widget(
@@ -318,26 +360,67 @@ fn draw_details(
     .wrap(Wrap { trim: true }),
     details,
   );
-  frame.render_widget(
-    Paragraph::new(vec![
-      Line::raw(format!(
-        "Volume {:.0}%   EQ {}",
-        state.volume,
-        if state.equalizer.is_some() {
-          "Custom".to_owned()
-        } else {
-          format!("{:?}", state.filter)
-        }
-      )),
-      Line::raw(format!(
-        "Repeat {:?}{}",
-        state.repeat,
-        if state.shuffle { "   Shuffle" } else { "" }
-      )),
-    ])
-    .style(palette.muted()),
-    controls,
-  );
+}
+
+fn draw_controls(frame: &mut Frame, state: &Snapshot, area: Rect, palette: &Palette) {
+  let (eq, eq_active) = match (state.equalizer, state.filter) {
+    (Some(gains), _) => ("Custom", gains.iter().any(|gain| *gain != 0)),
+    (None, Filter::Off) => ("Off", false),
+    (None, Filter::Bass) => ("Bass", true),
+    (None, Filter::Voice) => ("Voice", true),
+  };
+  let repeat = match state.repeat {
+    Repeat::Off => "Off",
+    Repeat::Track => "Track",
+    Repeat::Queue => "Queue",
+  };
+  let playing = state.playback == Playback::Playing;
+  let item = |icon, label, active| {
+    Span::styled(
+      format!("{icon}{label}"),
+      if active {
+        palette.accent()
+      } else {
+        palette.muted()
+      },
+    )
+  };
+  let mut audio = vec![
+    item(
+      palette.icon(if playing { "\u{f04c} " } else { "\u{f04b} " }, ""),
+      playback(state.playback).to_owned(),
+      playing,
+    ),
+    Span::raw("  "),
+    item(
+      palette.icon("\u{f028} ", ""),
+      format!("Vol {:.0}%", state.volume),
+      state.volume > 0.0,
+    ),
+    Span::raw("  "),
+    item(palette.icon("\u{f1de} ", ""), format!("EQ {eq}"), eq_active),
+  ];
+  let playback_modes = [
+    item(
+      palette.icon("\u{f01e} ", ""),
+      format!("Repeat {repeat}"),
+      state.repeat != Repeat::Off,
+    ),
+    Span::raw("  "),
+    item(
+      palette.icon("\u{f074} ", ""),
+      format!("Shuffle {}", if state.shuffle { "On" } else { "Off" }),
+      state.shuffle,
+    ),
+  ];
+  let lines = if area.height > 1 {
+    vec![Line::from(audio), Line::from(Vec::from(playback_modes))]
+  } else {
+    audio.push(Span::raw("  "));
+    audio.extend(playback_modes);
+    vec![Line::from(audio)]
+  };
+  frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn draw_timeline(
@@ -401,66 +484,6 @@ fn draw_timeline(
   wave
 }
 
-fn popup(area: Rect, width: u16, height: u16) -> Rect {
-  let width = area.width.min(width);
-  let height = area.height.min(height);
-  Rect::new(
-    area.x + (area.width - width) / 2,
-    area.y + (area.height - height) / 2,
-    width,
-    height,
-  )
-}
-
-fn draw_equalizer(frame: &mut Frame, area: Rect, editor: &EqEditor, palette: &Palette) {
-  let popup = popup(area, 48, 9);
-  frame.render_widget(Clear, popup);
-  let lines = EQ_FREQUENCIES
-    .into_iter()
-    .zip(editor.gains)
-    .enumerate()
-    .map(|(band, (frequency, gain))| {
-      let style = if editor.band == band {
-        palette.selection()
-      } else {
-        Style::default()
-      };
-      let slider = (-EQ_MAX_GAIN..=EQ_MAX_GAIN)
-        .map(|step| {
-          if step == gain {
-            '●'
-          } else if step == 0 {
-            '┼'
-          } else {
-            '─'
-          }
-        })
-        .collect::<String>();
-      Line::styled(format!("{frequency:>5} Hz {slider} {gain:>+3} dB"), style)
-    })
-    .chain([
-      Line::raw(""),
-      Line::styled("↑↓ Band   ←→ Gain   0 Reset   Enter Apply", palette.muted()),
-    ])
-    .collect::<Vec<_>>();
-  frame.render_widget(
-    Paragraph::new(lines).block(
-      Block::bordered()
-        .border_type(BorderType::Rounded)
-        .title(Line::styled(" Equalizer ", palette.accent())),
-    ),
-    popup,
-  );
-}
-
-fn draw_help(frame: &mut Frame, area: Rect, palette: &Palette) {
-  let popup = popup(area, 53, 12);
-  frame.render_widget(Clear, popup);
-  frame.render_widget(Paragraph::new(
-    "↑/↓ or j/k  Select        Enter  Play or load\nTab         Queue / lists    /  Filter queue\na           Add files or folders\ns / S       Save playlist / Save as\nd / J/K     Delete / move in queue\nSpace       Play / pause    n/p  Next / previous\n←/→         Seek ±5 s    Home/End Start / end\n+/-         Volume       r/z  Repeat / shuffle\ne           Edit EQ      f    Cycle presets\n? or Esc    Close help       q  Detach"
-  ).block(Block::bordered().border_type(BorderType::Rounded).title(Line::styled(" Keys ", palette.accent()))), popup);
-}
-
 pub(super) fn load_art(path: &Path) -> Option<RgbImage> {
   let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
   let mut limits = image::Limits::default();
@@ -518,7 +541,7 @@ fn playback(state: Playback) -> &'static str {
   }
 }
 
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
   text
     .chars()
     .map(|character| {

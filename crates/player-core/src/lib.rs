@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const EQ_FREQUENCIES: [u16; 5] = [80, 250, 1_000, 4_000, 12_000];
 pub const EQ_MAX_GAIN: i8 = 12;
+pub const MAX_RATING: u8 = 5;
 pub type Equalizer = [i8; EQ_FREQUENCIES.len()];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +41,7 @@ pub struct Queue {
   pub shuffle: bool,
   pub playlists: BTreeMap<String, Vec<PathBuf>>,
   pub active_playlist: Option<String>,
+  pub ratings: BTreeMap<PathBuf, u8>,
   remaining: Vec<usize>,
 }
 
@@ -56,6 +58,7 @@ impl Default for Queue {
       shuffle: false,
       playlists: BTreeMap::new(),
       active_playlist: None,
+      ratings: BTreeMap::new(),
       remaining: Vec::new(),
     }
   }

@@ -1,0 +1,208 @@
+use player_core::{EQ_FREQUENCIES, EQ_MAX_GAIN};
+use ratatui::{
+  Frame,
+  layout::{Constraint, Layout, Rect},
+  style::{Modifier, Style},
+  text::{Line, Span},
+  widgets::{Block, BorderType, Clear, List, ListItem, Paragraph},
+};
+
+use super::{
+  display::{Palette, clean},
+  state::{EqEditor, PlaylistDialog, View},
+};
+
+fn popup(area: Rect, width: u16, height: u16) -> Rect {
+  let width = area.width.min(width);
+  let height = area.height.min(height);
+  Rect::new(
+    area.x + (area.width - width) / 2,
+    area.y + (area.height - height) / 2,
+    width,
+    height,
+  )
+}
+
+pub(super) fn draw_equalizer(frame: &mut Frame, area: Rect, editor: &EqEditor, palette: &Palette) {
+  let popup = popup(area, 48, 9);
+  frame.render_widget(Clear, popup);
+  let lines = EQ_FREQUENCIES
+    .into_iter()
+    .zip(editor.gains)
+    .enumerate()
+    .map(|(band, (frequency, gain))| {
+      let style = if editor.band == band {
+        palette.selection()
+      } else {
+        Style::default()
+      };
+      let slider = (-EQ_MAX_GAIN..=EQ_MAX_GAIN)
+        .map(|step| {
+          if step == gain {
+            '●'
+          } else if step == 0 {
+            '┼'
+          } else {
+            '─'
+          }
+        })
+        .collect::<String>();
+      Line::styled(format!("{frequency:>5} Hz {slider} {gain:>+3} dB"), style)
+    })
+    .chain([
+      Line::raw(""),
+      Line::styled("↑↓ Band   ←→ Gain   0 Reset   Enter Apply", palette.muted()),
+    ])
+    .collect::<Vec<_>>();
+  frame.render_widget(
+    Paragraph::new(lines).block(
+      Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(Line::styled(" Equalizer ", palette.accent())),
+    ),
+    popup,
+  );
+}
+
+fn dialog_block<'a>(title: &'a str, palette: &Palette) -> Block<'a> {
+  Block::bordered()
+    .border_type(BorderType::Rounded)
+    .title(Line::styled(title, palette.accent()))
+}
+
+pub(super) fn draw_playlist_dialog(
+  frame: &mut Frame,
+  area: Rect,
+  dialog: &mut PlaylistDialog,
+  palette: &Palette,
+) {
+  match dialog {
+    PlaylistDialog::Copy {
+      path,
+      destinations,
+      selection,
+    } => {
+      let height = u16::try_from(destinations.len().min(9) + 4).unwrap_or(13);
+      let area = popup(area, 53, height);
+      frame.render_widget(Clear, area);
+      let block = dialog_block(" Copy to playlist ", palette);
+      let [track, list, hints] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+      ])
+      .areas(block.inner(area));
+      frame.render_widget(block, area);
+      let filename = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+      frame.render_widget(
+        Paragraph::new(clean(&filename)).style(palette.muted()),
+        track,
+      );
+      frame.render_stateful_widget(
+        List::new(destinations.iter().map(|name| ListItem::new(clean(name))))
+          .highlight_style(palette.selection())
+          .highlight_symbol("› "),
+        list,
+        selection,
+      );
+      frame.render_widget(
+        Paragraph::new("↑↓ Select   Enter Copy   Esc Cancel").style(palette.muted()),
+        hints,
+      );
+    }
+    PlaylistDialog::Delete { name } => {
+      let area = popup(area, 49, 6);
+      frame.render_widget(Clear, area);
+      frame.render_widget(
+        Paragraph::new(vec![
+          Line::styled(clean(name), palette.accent()),
+          Line::raw("Audio files stay on disk."),
+          Line::raw(""),
+          Line::styled("Enter Remove playlist   Esc Cancel", palette.muted()),
+        ])
+        .block(dialog_block(" Remove playlist? ", palette)),
+        area,
+      );
+    }
+  }
+}
+
+pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette: &Palette) {
+  let browse = [
+    ("Enter", "Open playlist"),
+    ("d", "Remove playlist"),
+    ("Tab", "Return to tracks"),
+  ];
+  let tracks = [
+    ("Enter", "Play selected track"),
+    ("a", "Add files or a folder"),
+    ("c", "Copy to another playlist"),
+    ("0–5", "Clear or set track rating"),
+    ("d", "Remove track entry"),
+    ("J / K", "Reorder track"),
+    ("/", "Search tracks"),
+    ("Tab", "Browse playlists"),
+  ];
+  let mut rows = vec![(
+    "Playback",
+    &[
+      ("Space", "Play or pause"),
+      ("n / p", "Next or previous"),
+      ("← / →", "Seek by five seconds"),
+      ("Home / End", "Jump to start or end"),
+      ("r / z", "Repeat / shuffle"),
+    ][..],
+  )];
+  rows.push(if view.playlists {
+    ("Playlists", &browse)
+  } else {
+    ("Tracks", &tracks)
+  });
+  rows.extend([
+    (
+      "Library",
+      &[
+        ("↑↓ / j / k", "Select"),
+        ("s / S", "Save / save as"),
+        ("q", "Detach"),
+      ][..],
+    ),
+    (
+      "Audio",
+      &[("+ / −", "Volume"), ("e / f", "Edit EQ / cycle presets")][..],
+    ),
+  ]);
+  let lines = rows
+    .into_iter()
+    .flat_map(|(heading, keys)| {
+      std::iter::once(Line::styled(
+        heading,
+        palette.accent().add_modifier(Modifier::BOLD),
+      ))
+      .chain(keys.iter().map(|(key, label)| {
+        Line::from(vec![
+          Span::styled(format!("  {key:12}"), palette.accent()),
+          Span::raw(*label),
+        ])
+      }))
+    })
+    .collect::<Vec<_>>();
+  let area = popup(area, 52, u16::try_from(lines.len() + 3).unwrap_or(u16::MAX));
+  frame.render_widget(Clear, area);
+  let block = dialog_block(" Keys ", palette);
+  let [content, hints] =
+    Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(block.inner(area));
+  frame.render_widget(block, area);
+  let max_scroll = lines.len().saturating_sub(usize::from(content.height));
+  view.help_scroll = view
+    .help_scroll
+    .min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+  frame.render_widget(Paragraph::new(lines).scroll((view.help_scroll, 0)), content);
+  frame.render_widget(
+    Paragraph::new("↑↓ Scroll   ? / Esc Close").style(palette.muted()),
+    hints,
+  );
+}

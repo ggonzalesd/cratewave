@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use player_core::{Queue, Repeat};
+use player_core::{MAX_RATING, Queue, Repeat};
 use player_protocol::{Command, Media, Playback, Snapshot};
 
 use crate::{
@@ -95,6 +95,7 @@ impl Player {
         .collect(),
       media: self.media.clone(),
       active_playlist: self.queue.active_playlist.clone(),
+      ratings: self.queue.ratings.clone(),
       server_executable: self.executable,
       error: self.error.clone(),
     }
@@ -206,14 +207,54 @@ impl Player {
           self.open(0, true, 0.0)?;
         }
       }
-      Command::Delete { name } => {
+      Command::CopyToPlaylist { path, name } => {
+        return self.edit_queue(|queue| {
+          ensure!(
+            queue.tracks.contains(&path),
+            "track is no longer in the queue"
+          );
+          ensure!(
+            queue.active_playlist.as_ref() != Some(&name),
+            "choose another playlist"
+          );
+          let tracks = queue
+            .playlists
+            .get_mut(&name)
+            .context("playlist does not exist")?;
+          ensure!(!tracks.contains(&path), "track is already in {name}");
+          tracks.push(path);
+          Ok(())
+        });
+      }
+      Command::SetRating { path, rating } => {
         ensure!(
-          self.queue.playlists.remove(&name).is_some(),
-          "playlist does not exist"
+          rating.is_none_or(|value| (1..=MAX_RATING).contains(&value)),
+          "rating must be between 1 and {MAX_RATING}"
         );
-        if self.queue.active_playlist.as_ref() == Some(&name) {
-          self.queue.active_playlist = None;
-        }
+        return self.edit_queue(|queue| {
+          ensure!(
+            queue.tracks.contains(&path),
+            "track is no longer in the queue"
+          );
+          if let Some(value) = rating {
+            queue.ratings.insert(path, value);
+          } else {
+            queue.ratings.remove(&path);
+          }
+          Ok(())
+        });
+      }
+      Command::Delete { name } => {
+        return self.edit_queue(|queue| {
+          ensure!(
+            queue.playlists.remove(&name).is_some(),
+            "playlist does not exist"
+          );
+          if queue.active_playlist.as_ref() == Some(&name) {
+            queue.active_playlist = None;
+          }
+          Ok(())
+        });
       }
       Command::Status | Command::Subscribe | Command::Shutdown => {
         unreachable!("handled by the server")
@@ -223,9 +264,16 @@ impl Player {
   }
 
   fn edit_tracks(&mut self, edit: impl FnOnce(&mut Queue) -> Result<()>) -> Result<()> {
+    self.edit_queue(|queue| {
+      edit(queue)?;
+      queue.sync_active_playlist();
+      Ok(())
+    })
+  }
+
+  fn edit_queue(&mut self, edit: impl FnOnce(&mut Queue) -> Result<()>) -> Result<()> {
     let mut queue = self.queue.clone();
     edit(&mut queue)?;
-    queue.sync_active_playlist();
     write_atomic(&self.storage, &serde_json::to_vec_pretty(&queue)?)?;
     self.queue = queue;
     self.saved_at = Instant::now();

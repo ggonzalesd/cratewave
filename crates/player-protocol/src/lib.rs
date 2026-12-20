@@ -38,6 +38,8 @@ pub enum Command {
   Save { name: String },
   ImportPlaylist { name: String, paths: Vec<PathBuf> },
   Load { name: String },
+  CopyToPlaylist { path: PathBuf, name: String },
+  SetRating { path: PathBuf, rating: Option<u8> },
   Delete { name: String },
   Shutdown,
 }
@@ -77,6 +79,8 @@ pub struct Snapshot {
   pub playlists: BTreeMap<String, usize>,
   #[serde(default)]
   pub active_playlist: Option<String>,
+  #[serde(default)]
+  pub ratings: BTreeMap<PathBuf, u8>,
   #[serde(default)]
   pub server_executable: Option<[u64; 2]>,
   pub media: Media,

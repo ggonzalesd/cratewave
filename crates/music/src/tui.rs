@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod dialogs;
 mod display;
 mod state;
 
@@ -172,17 +173,15 @@ pub fn run(socket: &Path) -> Result<()> {
         let quit = (key.code == KeyCode::Char('c')
           && key.modifiers.contains(KeyModifiers::CONTROL))
           || (view.prompt.is_none()
+            && !view.modal()
             && (key.code == KeyCode::Char('q')
-              || (!view.help
-                && view.equalizer.is_none()
-                && key.code == KeyCode::Esc
-                && (view.query.is_empty() || view.playlists))));
+              || (key.code == KeyCode::Esc && (view.query.is_empty() || view.playlists))));
         if quit {
           return Ok(());
         }
         view.key(key, state.as_deref())
       }
-      Event::Mouse(mouse) if view.prompt.is_none() && !view.help && view.equalizer.is_none() => {
+      Event::Mouse(mouse) if view.prompt.is_none() && !view.modal() => {
         let Some(state) = state.as_deref() else {
           continue;
         };
@@ -263,6 +262,14 @@ fn send_commands(socket: &Path, commands: Receiver<Action>, output: &SyncSender<
         Command::Save { name } => {
           let notice = format!("Playlist saved · {name}");
           (Command::Save { name }, Some(notice))
+        }
+        Command::CopyToPlaylist { path, name } => {
+          let notice = format!("Track added to {name}");
+          (Command::CopyToPlaylist { path, name }, Some(notice))
+        }
+        Command::Delete { name } => {
+          let notice = format!("Playlist removed · {name}");
+          (Command::Delete { name }, Some(notice))
         }
         command @ Command::Equalizer { .. } => (command, Some("Equalizer applied".to_owned())),
         command => (command, None),

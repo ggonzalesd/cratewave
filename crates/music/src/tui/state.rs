@@ -1,7 +1,7 @@
 use std::{path::PathBuf, time::Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use player_core::{EQ_MAX_GAIN, Equalizer, Filter, Repeat};
+use player_core::{EQ_MAX_GAIN, Equalizer, Filter, MAX_RATING, Repeat};
 use player_protocol::{Command, Playback, Snapshot};
 use ratatui::widgets::ListState;
 
@@ -31,6 +31,48 @@ pub(super) struct Prompt {
 pub(super) struct EqEditor {
   pub(super) gains: Equalizer,
   pub(super) band: usize,
+}
+
+pub(super) enum PlaylistDialog {
+  Copy {
+    path: PathBuf,
+    destinations: Vec<String>,
+    selection: ListState,
+  },
+  Delete {
+    name: String,
+  },
+}
+
+impl PlaylistDialog {
+  fn key(&mut self, key: KeyCode) -> Option<Command> {
+    match self {
+      Self::Copy {
+        path,
+        destinations,
+        selection,
+      } => {
+        let index = selection.selected().unwrap_or_default();
+        match key {
+          KeyCode::Up | KeyCode::Char('k') => selection.select(Some(index.saturating_sub(1))),
+          KeyCode::Down | KeyCode::Char('j') => {
+            selection.select(Some((index + 1).min(destinations.len() - 1)));
+          }
+          KeyCode::Enter => {
+            return Some(Command::CopyToPlaylist {
+              path: path.clone(),
+              name: destinations.get(index)?.clone(),
+            });
+          }
+          _ => {}
+        }
+        None
+      }
+      Self::Delete { name } => {
+        (key == KeyCode::Enter).then(|| Command::Delete { name: name.clone() })
+      }
+    }
+  }
 }
 
 pub(super) enum Action {
@@ -83,11 +125,17 @@ pub(super) struct View {
   pub(super) disconnected: bool,
   pub(super) server_update: bool,
   pub(super) help: bool,
+  pub(super) help_scroll: u16,
   pub(super) equalizer: Option<EqEditor>,
+  pub(super) playlist_dialog: Option<PlaylistDialog>,
   received_at: Option<Instant>,
 }
 
 impl View {
+  pub(super) fn modal(&self) -> bool {
+    self.help || self.equalizer.is_some() || self.playlist_dialog.is_some()
+  }
+
   pub(super) fn open_playlist(&mut self, state: Option<&Snapshot>) {
     self.playlists = false;
     self.query.clear();
@@ -163,6 +211,13 @@ impl View {
   }
 
   pub(super) fn key(&mut self, key: KeyEvent, state: Option<&Snapshot>) -> Option<Action> {
+    if let Some(dialog) = &mut self.playlist_dialog {
+      let command = dialog.key(key.code);
+      if command.is_some() || key.code == KeyCode::Esc {
+        self.playlist_dialog = None;
+      }
+      return command.map(Action::Command);
+    }
     if let Some(editor) = &mut self.equalizer {
       let gain = &mut editor.gains[editor.band];
       match key.code {
@@ -185,8 +240,11 @@ impl View {
       return None;
     }
     if self.help {
-      if matches!(key.code, KeyCode::Esc | KeyCode::Char('?')) {
-        self.help = false;
+      match key.code {
+        KeyCode::Esc | KeyCode::Char('?') => self.help = false,
+        KeyCode::Up | KeyCode::Char('k') => self.help_scroll = self.help_scroll.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => self.help_scroll = self.help_scroll.saturating_add(1),
+        _ => {}
       }
       return None;
     }
@@ -243,6 +301,7 @@ impl View {
       KeyCode::Char('/') if !self.playlists => Some(Input::Search),
       KeyCode::Char('?') => {
         self.help = true;
+        self.help_scroll = 0;
         None
       }
       _ => None,
@@ -306,8 +365,40 @@ impl View {
       }
       KeyCode::Enter if self.playlists => playlist.map(|name| Command::Load { name }),
       KeyCode::Enter => index.map(|index| Command::Select { index }),
-      KeyCode::Char('d') if self.playlists => playlist.map(|name| Command::Delete { name }),
+      KeyCode::Char('d') if self.playlists => {
+        self.playlist_dialog = playlist.map(|name| PlaylistDialog::Delete { name });
+        None
+      }
       KeyCode::Char('d') => index.map(|index| Command::Remove { index }),
+      KeyCode::Char('c') if !self.playlists => {
+        if let Some(index) = index {
+          let destinations: Vec<_> = state
+            .playlists
+            .keys()
+            .filter(|name| Some(*name) != state.active_playlist.as_ref())
+            .cloned()
+            .collect();
+          if destinations.is_empty() {
+            self.notice = Some("Create another playlist with S first".to_owned());
+          } else {
+            self.playlist_dialog = Some(PlaylistDialog::Copy {
+              path: state.tracks[index].clone(),
+              destinations,
+              selection: ListState::default().with_selected(Some(0)),
+            });
+          }
+        }
+        None
+      }
+      KeyCode::Char(digit) if !self.playlists && digit.is_ascii_digit() => {
+        let rating = digit as u8 - b'0';
+        index
+          .filter(|_| rating <= MAX_RATING)
+          .map(|index| Command::SetRating {
+            path: state.tracks[index].clone(),
+            rating: (rating > 0).then_some(rating),
+          })
+      }
       KeyCode::Char('K' | 'J') if !self.playlists && self.query.is_empty() => {
         let target = if key.code == KeyCode::Char('K') {
           cursor.checked_sub(1)

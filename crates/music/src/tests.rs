@@ -227,6 +227,71 @@ fn editing_an_open_playlist_persists_without_saving_again() -> Result<()> {
 }
 
 #[test]
+fn copying_and_rating_tracks_preserves_playlist_membership_and_audio_files() -> Result<()> {
+  use player_protocol::Command;
+
+  let dir = tempfile::tempdir()?;
+  let track = dir.path().join("track.wav");
+  let other = dir.path().join("other.wav");
+  for path in [&track, &other] {
+    test_wave(path)?;
+  }
+  let start = || {
+    crate::player::Player::with_engine(
+      dir.path().join("session.json"),
+      dir.path().to_owned(),
+      Engine::with_audio_output(Some(c"null"))?,
+    )
+  };
+  let mut player = start()?;
+  for (name, path) in [("source", &track), ("target", &other)] {
+    player.handle(Command::ImportPlaylist {
+      name: name.to_owned(),
+      paths: vec![path.clone()],
+    })?;
+  }
+  player.handle(Command::Load {
+    name: "source".to_owned(),
+  })?;
+  let before = player.snapshot();
+  let copy = || Command::CopyToPlaylist {
+    path: track.clone(),
+    name: "target".to_owned(),
+  };
+  player.handle(copy())?;
+  assert!(player.handle(copy()).is_err());
+  player.handle(Command::SetRating {
+    path: track.clone(),
+    rating: Some(4),
+  })?;
+  let after = player.snapshot();
+  assert_eq!(before.tracks, after.tracks);
+  assert_eq!(before.playback, after.playback);
+  assert_eq!(before.track_serial, after.track_serial);
+  assert_eq!(after.playlists["target"], 2);
+  drop(player);
+
+  let mut player = start()?;
+  player.handle(Command::Load {
+    name: "target".to_owned(),
+  })?;
+  let snapshot = player.snapshot();
+  assert_eq!(snapshot.tracks, [other, track.clone()]);
+  assert_eq!(snapshot.ratings.get(&track), Some(&4));
+  player.handle(Command::SetRating {
+    path: track.clone(),
+    rating: None,
+  })?;
+  assert!(!player.snapshot().ratings.contains_key(&track));
+  player.handle(Command::Remove { index: 1 })?;
+  player.handle(Command::Delete {
+    name: "source".to_owned(),
+  })?;
+  assert!(track.is_file());
+  Ok(())
+}
+
+#[test]
 fn mp3_opus_and_avi_play_through_the_native_backend() -> Result<()> {
   use std::process::Command;
 
