@@ -53,22 +53,21 @@ impl Paths {
   }
 }
 
+pub fn local_file(path: &Path) -> Result<PathBuf> {
+  let path = path
+    .canonicalize()
+    .with_context(|| format!("cannot open {}", path.display()))?;
+  ensure!(path.is_file(), "{} is not a file", path.display());
+  ensure!(
+    path.to_str().is_some(),
+    "{} is not a UTF-8 path",
+    path.display()
+  );
+  Ok(path)
+}
+
 pub fn local_files(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
-  paths
-    .into_iter()
-    .map(|path| {
-      let path = path
-        .canonicalize()
-        .with_context(|| format!("cannot open {}", path.display()))?;
-      ensure!(path.is_file(), "{} is not a file", path.display());
-      ensure!(
-        path.to_str().is_some(),
-        "{} is not a UTF-8 path",
-        path.display()
-      );
-      Ok(path)
-    })
-    .collect()
+  paths.iter().map(|path| local_file(path)).collect()
 }
 
 pub fn user_path(path: PathBuf, base: &Path) -> Result<PathBuf> {

@@ -34,6 +34,13 @@ pub(super) struct Palette {
 }
 
 impl Palette {
+  pub(super) fn new() -> Self {
+    Self {
+      color: env::var_os("NO_COLOR").is_none(),
+      nerd: env::var_os("MUSIC_ICONS").is_some_and(|value| value == "nerd"),
+    }
+  }
+
   fn icon(&self, nerd: &'static str, unicode: &'static str) -> &'static str {
     if self.nerd { nerd } else { unicode }
   }
@@ -75,10 +82,7 @@ pub(super) fn draw(
     area.width.saturating_sub(u16::from(area.width >= 32) * 4),
     area.height,
   );
-  let palette = Palette {
-    color: env::var_os("NO_COLOR").is_none(),
-    nerd: env::var_os("MUSIC_ICONS").is_some_and(|value| value == "nerd"),
-  };
+  let palette = Palette::new();
   let compact = area.width < 72 || area.height < 12;
   let visualizing = view.spectrum.is_some();
   let wave_height = match area.height {
@@ -203,6 +207,7 @@ pub(super) fn draw(
         ("v", "Spectrum"),
         ("Space", "Play/pause"),
         ("a", "Add"),
+        ("i", "Info"),
         ("c", "Copy"),
         ("?", "Keys"),
       ]
@@ -228,6 +233,9 @@ pub(super) fn draw(
   }
   if let Some(editor) = &view.equalizer {
     dialogs::draw_equalizer(frame, area, editor, &palette);
+  }
+  if let Some(dialog) = &mut view.info_dialog {
+    dialogs::draw_file_info(frame, area, dialog, &palette);
   }
   if let Some(dialog) = &mut view.playlist_dialog {
     dialogs::draw_playlist_dialog(frame, area, dialog, &palette);
@@ -605,7 +613,7 @@ pub(super) fn clean(text: &str) -> String {
     .collect()
 }
 
-fn minutes(seconds: f64) -> String {
+pub(super) fn minutes(seconds: f64) -> String {
   let seconds = seconds.max(0.0) as u64;
   format!("{}:{:02}", seconds / 60, seconds % 60)
 }

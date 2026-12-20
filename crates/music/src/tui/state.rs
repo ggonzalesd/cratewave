@@ -5,6 +5,8 @@ use player_core::{EQ_MAX_GAIN, Equalizer, Filter, MAX_RATING, Repeat};
 use player_protocol::{Command, Playback, Snapshot};
 use ratatui::widgets::ListState;
 
+use crate::media::FileInfo;
+
 use super::spectrum::{Spectrum, SpectrumMode};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,8 +79,33 @@ impl PlaylistDialog {
   }
 }
 
+pub(super) struct InfoDialog {
+  pub(super) path: PathBuf,
+  pub(super) info: Option<FileInfo>,
+  pub(super) scroll: u16,
+}
+
+impl InfoDialog {
+  pub(super) fn new(path: PathBuf) -> Self {
+    Self {
+      path,
+      info: None,
+      scroll: 0,
+    }
+  }
+
+  pub(super) fn key(&mut self, key: KeyCode) {
+    match key {
+      KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
+      KeyCode::Down | KeyCode::Char('j') => self.scroll = self.scroll.saturating_add(1),
+      _ => {}
+    }
+  }
+}
+
 pub(super) enum Action {
   Command(Command),
+  Inspect(PathBuf),
   Volume(f64),
   CycleFilter,
   CycleRepeat,
@@ -92,6 +119,7 @@ impl Action {
   ) -> anyhow::Result<Command> {
     let command = match self {
       Self::Command(command) => command,
+      Self::Inspect(_) => unreachable!("handled by the TUI worker"),
       Self::Volume(delta) => Command::Volume {
         value: (status()?.volume + delta).clamp(0.0, 100.0),
       },
@@ -129,6 +157,7 @@ pub(super) struct View {
   pub(super) help: bool,
   pub(super) help_scroll: u16,
   pub(super) equalizer: Option<EqEditor>,
+  pub(super) info_dialog: Option<InfoDialog>,
   pub(super) playlist_dialog: Option<PlaylistDialog>,
   pub(super) spectrum: Option<Spectrum>,
   pub(super) spectrum_mode: SpectrumMode,
@@ -137,7 +166,10 @@ pub(super) struct View {
 
 impl View {
   pub(super) fn modal(&self) -> bool {
-    self.help || self.equalizer.is_some() || self.playlist_dialog.is_some()
+    self.help
+      || self.equalizer.is_some()
+      || self.playlist_dialog.is_some()
+      || self.info_dialog.is_some()
   }
 
   pub(super) fn open_playlist(&mut self, state: Option<&Snapshot>) {
@@ -215,6 +247,13 @@ impl View {
   }
 
   pub(super) fn key(&mut self, key: KeyEvent, state: Option<&Snapshot>) -> Option<Action> {
+    if let Some(dialog) = &mut self.info_dialog {
+      match key.code {
+        KeyCode::Esc | KeyCode::Char('i') => self.info_dialog = None,
+        code => dialog.key(code),
+      }
+      return None;
+    }
     if let Some(dialog) = &mut self.playlist_dialog {
       let command = dialog.key(key.code);
       if command.is_some() || key.code == KeyCode::Esc {
@@ -363,6 +402,11 @@ impl View {
     } else {
       visible.len()
     };
+    if key.code == KeyCode::Char('i') && !self.playlists {
+      let path = state.tracks.get(index?)?.clone();
+      self.info_dialog = Some(InfoDialog::new(path.clone()));
+      return Some(Action::Inspect(path));
+    }
     match key.code {
       KeyCode::Esc if !self.query.is_empty() && !self.playlists => {
         self.query.clear();

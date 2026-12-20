@@ -1,4 +1,5 @@
 use std::{
+  collections::HashSet,
   fs, io,
   path::{Path, PathBuf},
   time::{Duration, Instant},
@@ -6,7 +7,9 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use player_core::{MAX_RATING, Queue, Repeat};
-use player_protocol::{Command, Media, Playback, Snapshot, TrackNavigation};
+use player_protocol::{
+  Command, EnqueueStats, Media, Playback, Response, Snapshot, TrackNavigation,
+};
 
 use crate::{
   engine::{Engine, Event},
@@ -108,7 +111,7 @@ impl Player {
     }
   }
 
-  pub fn handle(&mut self, command: Command) -> Result<()> {
+  pub fn handle(&mut self, command: Command) -> Result<Response> {
     match command {
       Command::Play => self.resume()?,
       Command::Pause => {
@@ -133,15 +136,30 @@ impl Player {
       Command::Enqueue { paths, play } => {
         let paths = local_files(paths)?;
         ensure!(!paths.is_empty(), "select at least one file");
-        let first = self.queue.tracks.len();
-        self.edit_tracks(|queue| {
-          queue.append(paths);
-          Ok(())
-        })?;
-        if !play {
-          return Ok(());
+        let first = self
+          .queue
+          .tracks
+          .iter()
+          .position(|path| path == &paths[0])
+          .unwrap_or(self.queue.tracks.len());
+        let additions = new_paths(&self.queue.tracks, &paths);
+        let stats = EnqueueStats {
+          added: additions.len(),
+          duplicates: paths.len() - additions.len(),
+        };
+        if !additions.is_empty() {
+          self.edit_tracks(|queue| {
+            queue.append(additions);
+            Ok(())
+          })?;
         }
-        self.open(first, false, 0.0)?;
+        if play {
+          self.open(first, false, 0.0)?;
+          self.save()?;
+        }
+        return Ok(Response::Ok {
+          enqueue: Some(stats),
+        });
       }
       Command::Select { index } => self.open(index, false, 0.0)?,
       Command::Remove { index } => {
@@ -152,7 +170,7 @@ impl Player {
           Ok(())
         })?;
         if !was_current {
-          return Ok(());
+          return Ok(Response::OK);
         }
         self.stop()?;
         self.media = Media::default();
@@ -165,10 +183,12 @@ impl Player {
         }
       }
       Command::Move { from, to } => {
-        return self.edit_tracks(|queue| {
-          ensure!(queue.move_track(from, to), "queue entry does not exist");
-          Ok(())
-        });
+        return self
+          .edit_tracks(|queue| {
+            ensure!(queue.move_track(from, to), "queue entry does not exist");
+            Ok(())
+          })
+          .map(|()| Response::OK);
       }
       Command::Volume { value } => {
         ensure!(
@@ -191,12 +211,16 @@ impl Player {
       Command::Repeat { mode } => self.queue.repeat = mode,
       Command::Shuffle { enabled } => self.queue.set_shuffle(enabled),
       Command::Save { name } => {
-        return self.save_playlist(name, self.queue.tracks.clone(), true);
+        return self
+          .save_playlist(name, self.queue.tracks.clone(), true)
+          .map(|()| Response::OK);
       }
       Command::ImportPlaylist { name, paths } => {
         let paths = local_files(paths)?;
         ensure!(!paths.is_empty(), "select at least one file");
-        return self.save_playlist(name, paths, false);
+        return self
+          .save_playlist(name, new_paths(&[], &paths), false)
+          .map(|()| Response::OK);
       }
       Command::Load { name } => {
         let tracks = self
@@ -214,59 +238,65 @@ impl Player {
         }
       }
       Command::CopyToPlaylist { path, name } => {
-        return self.edit_queue(|queue| {
-          ensure!(
-            queue.tracks.contains(&path),
-            "track is no longer in the queue"
-          );
-          ensure!(
-            queue.active_playlist.as_ref() != Some(&name),
-            "choose another playlist"
-          );
-          let tracks = queue
-            .playlists
-            .get_mut(&name)
-            .context("playlist does not exist")?;
-          ensure!(!tracks.contains(&path), "track is already in {name}");
-          tracks.push(path);
-          Ok(())
-        });
+        return self
+          .edit_queue(|queue| {
+            ensure!(
+              queue.tracks.contains(&path),
+              "track is no longer in the queue"
+            );
+            ensure!(
+              queue.active_playlist.as_ref() != Some(&name),
+              "choose another playlist"
+            );
+            let tracks = queue
+              .playlists
+              .get_mut(&name)
+              .context("playlist does not exist")?;
+            ensure!(!tracks.contains(&path), "track is already in {name}");
+            tracks.push(path);
+            Ok(())
+          })
+          .map(|()| Response::OK);
       }
       Command::SetRating { path, rating } => {
         ensure!(
           rating.is_none_or(|value| (1..=MAX_RATING).contains(&value)),
           "rating must be between 1 and {MAX_RATING}"
         );
-        return self.edit_queue(|queue| {
-          ensure!(
-            queue.tracks.contains(&path),
-            "track is no longer in the queue"
-          );
-          if let Some(value) = rating {
-            queue.ratings.insert(path, value);
-          } else {
-            queue.ratings.remove(&path);
-          }
-          Ok(())
-        });
+        return self
+          .edit_queue(|queue| {
+            ensure!(
+              queue.tracks.contains(&path),
+              "track is no longer in the queue"
+            );
+            if let Some(value) = rating {
+              queue.ratings.insert(path, value);
+            } else {
+              queue.ratings.remove(&path);
+            }
+            Ok(())
+          })
+          .map(|()| Response::OK);
       }
       Command::Delete { name } => {
-        return self.edit_queue(|queue| {
-          ensure!(
-            queue.playlists.remove(&name).is_some(),
-            "playlist does not exist"
-          );
-          if queue.active_playlist.as_ref() == Some(&name) {
-            queue.active_playlist = None;
-          }
-          Ok(())
-        });
+        return self
+          .edit_queue(|queue| {
+            ensure!(
+              queue.playlists.remove(&name).is_some(),
+              "playlist does not exist"
+            );
+            if queue.active_playlist.as_ref() == Some(&name) {
+              queue.active_playlist = None;
+            }
+            Ok(())
+          })
+          .map(|()| Response::OK);
       }
       Command::Status | Command::Subscribe | Command::Shutdown => {
         unreachable!("handled by the server")
       }
     }
-    self.save()
+    self.save().map(|()| Response::OK)
   }
 
   fn edit_tracks(&mut self, edit: impl FnOnce(&mut Queue) -> Result<()>) -> Result<()> {
@@ -486,4 +516,13 @@ pub fn title(media: &Media, path: &Path) -> String {
       .unwrap_or("Unknown track")
       .to_owned()
   })
+}
+
+fn new_paths(existing: &[PathBuf], incoming: &[PathBuf]) -> Vec<PathBuf> {
+  let mut seen: HashSet<_> = existing.iter().collect();
+  incoming
+    .iter()
+    .filter(|path| seen.insert(path))
+    .cloned()
+    .collect()
 }

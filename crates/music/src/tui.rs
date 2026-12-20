@@ -2,6 +2,7 @@
 
 mod dialogs;
 mod display;
+mod single;
 mod spectrum;
 mod state;
 mod waveform;
@@ -34,6 +35,7 @@ use self::{
 };
 use crate::{
   ipc,
+  media::{self, FileInfo},
   paths::{executable_id, media_files},
   server::build_matches,
 };
@@ -72,9 +74,15 @@ impl Drop for Screen {
   }
 }
 
+pub use single::play_file;
+
+fn has_terminal() -> bool {
+  io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
 pub fn require_terminal() -> Result<()> {
   ensure!(
-    io::stdin().is_terminal() && io::stdout().is_terminal(),
+    has_terminal(),
     "the TUI needs a terminal; use 'cratewave --help' for command-line controls"
   );
   Ok(())
@@ -87,6 +95,7 @@ enum Update {
   CommandNotice(String),
   PlaylistOpened,
   Cover(PathBuf, Option<RgbImage>),
+  FileInfo(PathBuf, FileInfo),
 }
 
 pub fn run(socket: &Path) -> Result<()> {
@@ -189,6 +198,15 @@ pub fn run(socket: &Path) -> Result<()> {
         dirty = true;
         continue;
       }
+      Ok(Update::FileInfo(path, info)) => {
+        if let Some(dialog) = &mut view.info_dialog
+          && dialog.path == path
+        {
+          dialog.info = Some(info);
+          dirty = true;
+        }
+        continue;
+      }
       Ok(Update::Cover(path, image)) => {
         art = Some((path, image));
         dirty = true;
@@ -283,7 +301,11 @@ pub fn run(socket: &Path) -> Result<()> {
         ) {
           pending_skip = None;
         }
+        let inspecting = matches!(action, Action::Inspect(_));
         view.notice = command_notice(&commands, action);
+        if inspecting && view.notice.is_some() {
+          view.info_dialog = None;
+        }
       }
       None => {}
     }
@@ -310,6 +332,13 @@ fn read_terminal(output: &SyncSender<Update>) {
 
 fn send_commands(socket: &Path, commands: Receiver<Action>, output: &SyncSender<Update>) {
   for action in commands {
+    if let Action::Inspect(path) = action {
+      let info = media::inspect(&path);
+      if output.send(Update::FileInfo(path, info)).is_err() {
+        break;
+      }
+      continue;
+    }
     let result = action.resolve(|| ipc::status(socket)).and_then(|command| {
       let (command, notice) = match command {
         Command::Skip { offset } => {
@@ -322,11 +351,24 @@ fn send_commands(socket: &Path, commands: Receiver<Action>, output: &SyncSender<
         }
         Command::Enqueue { paths, play } => {
           let paths = media_files(paths, &env::current_dir()?)?;
-          let notice = match paths.len() {
-            1 => "Added 1 track".to_owned(),
-            count => format!("Added {count} tracks"),
+          let response = ipc::send(socket, Command::Enqueue { paths, play })?;
+          let notice = match response {
+            Response::Ok {
+              enqueue: Some(stats),
+            } if stats.duplicates == 0 => {
+              format!("Tracks added: {}", stats.added)
+            }
+            Response::Ok {
+              enqueue: Some(stats),
+            } => {
+              format!(
+                "Tracks added: {} · Already present: {}",
+                stats.added, stats.duplicates
+              )
+            }
+            _ => "Tracks submitted".to_owned(),
           };
-          (Command::Enqueue { paths, play }, Some(notice))
+          return Ok(Some(Update::CommandNotice(notice)));
         }
         Command::Save { name } => {
           let notice = format!("Playlist saved · {name}");
