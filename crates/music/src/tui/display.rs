@@ -11,7 +11,7 @@ use ratatui::{
   widgets::{List, ListItem, Paragraph, Wrap},
 };
 
-use super::{dialogs, state::View};
+use super::{dialogs, spectrum::Demo, state::View};
 use crate::player::title;
 
 const COVER_WIDTH: u16 = 16;
@@ -116,7 +116,10 @@ pub(super) fn draw(
         palette.muted(),
       ));
     }
-    if compact && let Some(path) = state.current.and_then(|index| state.tracks.get(index)) {
+    if compact
+      && view.spectrum.is_none()
+      && let Some(path) = state.current.and_then(|index| state.tracks.get(index))
+    {
       heading.push(Span::raw(format!(
         "  {}",
         clean(&title(&state.media, path))
@@ -129,12 +132,17 @@ pub(super) fn draw(
     heading.push(Span::raw("  ·  Connecting"));
   }
   frame.render_widget(Paragraph::new(Line::from(heading)), header);
-  let list = draw_list(frame, view, state, list, &palette);
-  if let Some(state) = state
-    && !details.is_empty()
-  {
-    draw_details(frame, state, details, art, &palette);
-  }
+  let list = if let Some(demo) = &view.spectrum {
+    draw_spectrum(frame, body, demo, state, &palette);
+    Rect::default()
+  } else {
+    if let Some(state) = state
+      && !details.is_empty()
+    {
+      draw_details(frame, state, details, art, &palette);
+    }
+    draw_list(frame, view, state, list, &palette)
+  };
   if let Some(state) = state {
     draw_controls(frame, state, controls, &palette);
   }
@@ -162,15 +170,19 @@ pub(super) fn draw(
       0,
     )
   } else {
-    let keys = if view.playlists {
-      [
+    let keys: &[(_, _)] = if view.spectrum.is_some() {
+      &[("v / Esc", "Back"), ("Space", "Play/pause"), ("?", "Keys")]
+    } else if view.playlists {
+      &[
+        ("v", "Spectrum"),
         ("Enter", "Open"),
         ("d", "Remove list"),
         ("Tab", "Tracks"),
         ("?", "Keys"),
       ]
     } else {
-      [
+      &[
+        ("v", "Spectrum"),
         ("Space", "Play/pause"),
         ("a", "Add"),
         ("c", "Copy"),
@@ -180,8 +192,8 @@ pub(super) fn draw(
     (
       Line::from(
         keys
-          .into_iter()
-          .flat_map(|(key, label)| {
+          .iter()
+          .flat_map(|&(key, label)| {
             [
               Span::styled(key, palette.accent()),
               Span::raw(format!(" {label}    ")),
@@ -203,6 +215,43 @@ pub(super) fn draw(
     dialogs::draw_playlist_dialog(frame, area, dialog, &palette);
   }
   Areas { list, wave }
+}
+
+fn draw_spectrum(
+  frame: &mut Frame,
+  area: Rect,
+  demo: &Demo,
+  state: Option<&Snapshot>,
+  palette: &Palette,
+) {
+  let track = state.and_then(|state| {
+    let path = state.current.and_then(|index| state.tracks.get(index))?;
+    Some(title(&state.media, path))
+  });
+  let show_track = area.height >= 10 && track.is_some();
+  let [heading, canvas] = Layout::vertical([
+    Constraint::Length(1 + u16::from(show_track)),
+    Constraint::Min(0),
+  ])
+  .areas(area);
+  let mut lines = vec![Line::styled(
+    "Spectrum demo · Simulated",
+    palette.accent().add_modifier(Modifier::BOLD),
+  )];
+  if let Some(track) = track.filter(|_| show_track) {
+    lines.push(Line::styled(clean(&track), palette.muted()));
+  }
+  frame.render_widget(Paragraph::new(lines).centered(), heading);
+  if canvas.height >= 5 && canvas.width >= 12 {
+    demo.draw(frame, canvas, palette.color);
+  } else {
+    frame.render_widget(
+      Paragraph::new("Enlarge the terminal to see the spectrum")
+        .centered()
+        .style(palette.muted()),
+      canvas,
+    );
+  }
 }
 
 fn draw_list(

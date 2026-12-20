@@ -5,6 +5,8 @@ use player_core::{EQ_MAX_GAIN, Equalizer, Filter, MAX_RATING, Repeat};
 use player_protocol::{Command, Playback, Snapshot};
 use ratatui::widgets::ListState;
 
+use super::spectrum::Demo;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Input {
   Add,
@@ -128,6 +130,7 @@ pub(super) struct View {
   pub(super) help_scroll: u16,
   pub(super) equalizer: Option<EqEditor>,
   pub(super) playlist_dialog: Option<PlaylistDialog>,
+  pub(super) spectrum: Option<Demo>,
   received_at: Option<Instant>,
 }
 
@@ -290,15 +293,20 @@ impl View {
       return None;
     }
 
+    if key.code == KeyCode::Char('v') || (key.code == KeyCode::Esc && self.spectrum.is_some()) {
+      self.spectrum = self.spectrum.is_none().then(Demo::new);
+      return None;
+    }
     if key.code == KeyCode::Char('s')
+      && self.spectrum.is_none()
       && let Some(name) = state.and_then(|state| state.active_playlist.clone())
     {
       return Some(Action::Command(Command::Save { name }));
     }
     let input = match key.code {
-      KeyCode::Char('a') if !self.playlists => Some(Input::Add),
-      KeyCode::Char('s' | 'S') => Some(Input::Save),
-      KeyCode::Char('/') if !self.playlists => Some(Input::Search),
+      KeyCode::Char('a') if !self.playlists && self.spectrum.is_none() => Some(Input::Add),
+      KeyCode::Char('s' | 'S') if self.spectrum.is_none() => Some(Input::Save),
+      KeyCode::Char('/') if !self.playlists && self.spectrum.is_none() => Some(Input::Search),
       KeyCode::Char('?') => {
         self.help = true;
         self.help_scroll = 0;
@@ -329,9 +337,16 @@ impl View {
       KeyCode::Char('f') => Some(Action::CycleFilter),
       KeyCode::Char('r') => Some(Action::CycleRepeat),
       KeyCode::Char('z') => Some(Action::ToggleShuffle),
+      KeyCode::Home => self.seek(0.0, state).map(Action::Command),
+      KeyCode::End => self.seek(1.0, state).map(Action::Command),
+      KeyCode::Char(' ') => Some(Action::Command(Command::Toggle)),
+      KeyCode::Char('n') => Some(Action::Command(Command::Next)),
+      KeyCode::Char('p') => Some(Action::Command(Command::Previous)),
+      KeyCode::Left => Some(Action::Command(Command::SeekRelative { seconds: -5.0 })),
+      KeyCode::Right => Some(Action::Command(Command::SeekRelative { seconds: 5.0 })),
       _ => None,
     };
-    if action.is_some() {
+    if action.is_some() || self.spectrum.is_some() {
       return action;
     }
     let cursor = self.list.selected().unwrap_or_default();
@@ -410,13 +425,6 @@ impl View {
           Command::Move { from, to }
         })
       }
-      KeyCode::Home => self.seek(0.0, state),
-      KeyCode::End => self.seek(1.0, state),
-      KeyCode::Char(' ') => Some(Command::Toggle),
-      KeyCode::Char('n') => Some(Command::Next),
-      KeyCode::Char('p') => Some(Command::Previous),
-      KeyCode::Left => Some(Command::SeekRelative { seconds: -5.0 }),
-      KeyCode::Right => Some(Command::SeekRelative { seconds: 5.0 }),
       _ => None,
     }
     .map(Action::Command)

@@ -156,25 +156,31 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette:
       ("r / z", "Repeat / shuffle"),
     ][..],
   )];
-  rows.push(if view.playlists {
-    ("Playlists", &browse)
+  if view.spectrum.is_some() {
+    rows.push((
+      "Spectrum demo",
+      &[("v / Esc", "Return to the library"), ("q", "Detach")][..],
+    ));
   } else {
-    ("Tracks", &tracks)
-  });
-  rows.extend([
-    (
+    rows.push(if view.playlists {
+      ("Playlists", &browse)
+    } else {
+      ("Tracks", &tracks)
+    });
+    rows.push((
       "Library",
       &[
         ("↑↓ / j / k", "Select"),
         ("s / S", "Save / save as"),
+        ("v", "Open spectrum demo"),
         ("q", "Detach"),
       ][..],
-    ),
-    (
-      "Audio",
-      &[("+ / −", "Volume"), ("e / f", "Edit EQ / cycle presets")][..],
-    ),
-  ]);
+    ));
+  }
+  rows.push((
+    "Audio",
+    &[("+ / −", "Volume"), ("e / f", "Edit EQ / cycle presets")][..],
+  ));
   let lines = rows
     .into_iter()
     .flat_map(|(heading, keys)| {

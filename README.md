@@ -76,6 +76,11 @@ Si tu terminal usa una Nerd Font Mono, abre la TUI con
 `MUSIC_ICONS=nerd music` para activar los iconos. La barra inferior muestra
 el estado de reproducción, volumen, EQ, repetición y reproducción aleatoria.
 
+Pulsa `v` para abrir la demo del espectro circular en braille. Las bandas
+simuladas se animan aunque la cola esté vacía. Los controles de reproducción
+y la forma de onda siguen disponibles. Pulsa `v` o `Esc` para volver a la
+vista anterior.
+
 ## Quickshell
 
 `Quickshell.Services.Mpris.Mpris.players` descubre el reproductor mientras el

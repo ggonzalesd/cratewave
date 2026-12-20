@@ -2,6 +2,7 @@
 
 mod dialogs;
 mod display;
+mod spectrum;
 mod state;
 
 use std::{
@@ -114,7 +115,13 @@ pub fn run(socket: &Path) -> Result<()> {
       && state
         .as_deref()
         .is_some_and(|state| state.playback == Playback::Playing);
-    if dirty || (playing && Instant::now() >= next_frame) {
+    let demo = view.spectrum.is_some() && !view.modal();
+    let interval = if demo {
+      Some(spectrum::FRAME_INTERVAL)
+    } else {
+      playing.then_some(FRAME_INTERVAL)
+    };
+    if dirty || (interval.is_some() && Instant::now() >= next_frame) {
       screen.0.draw(|frame| {
         let cover = art.as_ref().and_then(|(path, image)| {
           let current = state.as_deref()?.media.cover.as_ref()?;
@@ -122,11 +129,11 @@ pub fn run(socket: &Path) -> Result<()> {
         });
         areas = display::draw(frame, &mut view, state.as_deref(), cover);
       })?;
-      next_frame = Instant::now() + FRAME_INTERVAL;
+      next_frame = Instant::now() + interval.unwrap_or_default();
       dirty = false;
     }
 
-    let update = if playing {
+    let update = if interval.is_some() {
       updates.recv_timeout(next_frame.saturating_duration_since(Instant::now()))
     } else {
       updates.recv().map_err(|_| RecvTimeoutError::Disconnected)
@@ -175,7 +182,9 @@ pub fn run(socket: &Path) -> Result<()> {
           || (view.prompt.is_none()
             && !view.modal()
             && (key.code == KeyCode::Char('q')
-              || (key.code == KeyCode::Esc && (view.query.is_empty() || view.playlists))));
+              || (key.code == KeyCode::Esc
+                && view.spectrum.is_none()
+                && (view.query.is_empty() || view.playlists))));
         if quit {
           return Ok(());
         }
@@ -219,7 +228,12 @@ pub fn run(socket: &Path) -> Result<()> {
           _ => continue,
         }
       }
-      Event::Resize(..) => None,
+      Event::Resize(..) => {
+        if let Some(demo) = &mut view.spectrum {
+          demo.resize();
+        }
+        None
+      }
       _ => continue,
     };
     dirty = true;
