@@ -129,7 +129,18 @@ El segundo recibe `rating` de 1 a 5 o `null` para quitar la puntuación.
 
 ## Releases
 
-GitHub Actions ejecuta `mise run check` y empaqueta el binario en Arch Linux.
-`mise run package` genera el archivo y su checksum en `dist/`. Un push de una
-etiqueta con formato `v0.1.0` publica el paquete después de verificar que la
-etiqueta coincide con la versión del ejecutable.
+Las funcionalidades y correcciones entran a `main` por PR. Para publicar,
+abre un PR dedicado, por ejemplo `Release v0.1.1`, con la nueva versión estable
+en `crates/music/Cargo.toml`. Ejecuta `mise exec -- cargo check --workspace`
+para actualizar `Cargo.lock` e inclúyelo en ese PR.
+
+Al fusionar el PR, GitHub Actions detecta el aumento de versión en `main`,
+ejecuta `mise run check` y empaqueta el binario en Arch Linux. Tras verificar
+el archivo y su checksum, crea el tag `v<versión>` en el commit compilado y
+publica el paquete con las notas que GitHub genera a partir de los PRs. Los
+PRs que mantienen la versión ejecutan las comprobaciones de CI. Si falla la
+publicación, vuelve a ejecutar el workflow original desde Actions.
+
+`mise run package` permite verificar el paquete localmente en `dist/`. CI
+también admite publicar mediante un tag explícito que coincida con la versión
+de Cargo.
