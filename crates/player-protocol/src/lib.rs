@@ -17,6 +17,7 @@ pub struct Request {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
   Status,
+  Subscribe,
   Play,
   Pause,
   Toggle,
@@ -57,7 +58,7 @@ pub struct Media {
   pub waveform: Vec<[i16; 2]>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
   pub playback: Playback,
   pub tracks: Vec<PathBuf>,

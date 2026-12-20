@@ -184,7 +184,9 @@ impl Player {
           "playlist does not exist"
         );
       }
-      Command::Status | Command::Shutdown => unreachable!("handled by the server"),
+      Command::Status | Command::Subscribe | Command::Shutdown => {
+        unreachable!("handled by the server")
+      }
     }
     self.save()
   }
