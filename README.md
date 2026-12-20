@@ -76,10 +76,16 @@ Si tu terminal usa una Nerd Font Mono, abre la TUI con
 `MUSIC_ICONS=nerd music` para activar los iconos. La barra inferior muestra
 el estado de reproducción, volumen, EQ, repetición y reproducción aleatoria.
 
-Pulsa `v` para abrir la demo del espectro circular en braille. Las bandas
-simuladas se animan aunque la cola esté vacía. Los controles de reproducción
-y la forma de onda siguen disponibles. Pulsa `v` o `Esc` para volver a la
-vista anterior.
+Pulsa `v` para abrir el espectro circular en braille. El contorno y su eco
+reaccionan al audio de `music` mientras reproduce en PipeWire con WirePlumber.
+Los controles de reproducción y la forma de onda siguen disponibles. Pulsa
+`v` o `Esc` para volver a la vista anterior.
+
+El espectro en vivo se incluye al compilar si `pkg-config` encuentra
+`libpipewire-0.3`. Usa la salida nativa PipeWire de mpv (`MUSIC_AUDIO_OUTPUT=pipewire`
+al arrancar el servidor si necesitas seleccionarla explícitamente).
+Si el servidor sigue ejecutando una versión anterior, actualízalo una vez con
+`music shutdown` y vuelve a abrir la TUI cuando puedas interrumpir la reproducción.
 
 ## Quickshell
 

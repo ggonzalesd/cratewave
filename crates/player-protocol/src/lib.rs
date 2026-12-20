@@ -83,6 +83,8 @@ pub struct Snapshot {
   pub ratings: BTreeMap<PathBuf, u8>,
   #[serde(default)]
   pub server_executable: Option<[u64; 2]>,
+  #[serde(default)]
+  pub server_pid: Option<u32>,
   pub media: Media,
   pub error: Option<String>,
 }

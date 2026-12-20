@@ -1,5 +1,8 @@
 #![deny(unsafe_code)]
 
+#[cfg(pipewire)]
+#[allow(unsafe_code)]
+mod capture;
 #[allow(unsafe_code)]
 mod engine;
 mod ipc;
@@ -9,6 +12,8 @@ mod mpris;
 mod paths;
 mod player;
 mod server;
+#[cfg(any(pipewire, test))]
+mod spectrum_analysis;
 mod tui;
 
 use std::{env, path::PathBuf};

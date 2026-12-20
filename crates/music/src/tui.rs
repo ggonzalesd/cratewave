@@ -115,13 +115,16 @@ pub fn run(socket: &Path) -> Result<()> {
       && state
         .as_deref()
         .is_some_and(|state| state.playback == Playback::Playing);
-    let demo = view.spectrum.is_some() && !view.modal();
-    let interval = if demo {
+    let visualizing = view.spectrum.is_some() && !view.modal();
+    let interval = if visualizing {
       Some(spectrum::FRAME_INTERVAL)
     } else {
       playing.then_some(FRAME_INTERVAL)
     };
     if dirty || (interval.is_some() && Instant::now() >= next_frame) {
+      if let Some(spectrum) = &mut view.spectrum {
+        spectrum.update(state.as_deref().filter(|_| !view.disconnected));
+      }
       screen.0.draw(|frame| {
         let cover = art.as_ref().and_then(|(path, image)| {
           let current = state.as_deref()?.media.cover.as_ref()?;
@@ -229,8 +232,8 @@ pub fn run(socket: &Path) -> Result<()> {
         }
       }
       Event::Resize(..) => {
-        if let Some(demo) = &mut view.spectrum {
-          demo.resize();
+        if let Some(spectrum) = &mut view.spectrum {
+          spectrum.resize();
         }
         None
       }

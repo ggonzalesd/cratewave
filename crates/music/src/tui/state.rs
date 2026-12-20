@@ -5,7 +5,7 @@ use player_core::{EQ_MAX_GAIN, Equalizer, Filter, MAX_RATING, Repeat};
 use player_protocol::{Command, Playback, Snapshot};
 use ratatui::widgets::ListState;
 
-use super::spectrum::Demo;
+use super::spectrum::Spectrum;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Input {
@@ -130,7 +130,7 @@ pub(super) struct View {
   pub(super) help_scroll: u16,
   pub(super) equalizer: Option<EqEditor>,
   pub(super) playlist_dialog: Option<PlaylistDialog>,
-  pub(super) spectrum: Option<Demo>,
+  pub(super) spectrum: Option<Spectrum>,
   received_at: Option<Instant>,
 }
 
@@ -294,7 +294,7 @@ impl View {
     }
 
     if key.code == KeyCode::Char('v') || (key.code == KeyCode::Esc && self.spectrum.is_some()) {
-      self.spectrum = self.spectrum.is_none().then(Demo::new);
+      self.spectrum = self.spectrum.is_none().then(Spectrum::new);
       return None;
     }
     if key.code == KeyCode::Char('s')

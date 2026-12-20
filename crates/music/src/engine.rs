@@ -42,6 +42,10 @@ pub enum Event {
 
 pub struct Engine(NonNull<c_void>);
 
+pub(crate) fn audio_node_name(pid: u32) -> String {
+  format!("music-player-{pid}")
+}
+
 impl Engine {
   pub fn start() -> Result<Self> {
     let output = env::var_os("MUSIC_AUDIO_OUTPUT")
@@ -66,6 +70,8 @@ impl Engine {
     if let Some(output) = output {
       engine.option(c"ao", output)?;
     }
+    let client = CString::new(audio_node_name(std::process::id()))?;
+    engine.option(c"audio-client-name", &client)?;
     // SAFETY: The handle is alive and initialized exactly once, before observing properties.
     check(unsafe { mpv_initialize(engine.0.as_ptr()) })?;
     // SAFETY: The initialized handle stays valid through registration.

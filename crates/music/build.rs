@@ -16,5 +16,11 @@ fn main() {
     println!("cargo:rerun-if-changed={source}");
     build.file(source);
   }
+  println!("cargo:rustc-check-cfg=cfg(pipewire)");
+  println!("cargo:rerun-if-changed=native/spectrum.c");
+  if let Ok(info) = pkg_config::probe_library("libpipewire-0.3") {
+    println!("cargo:rustc-cfg=pipewire");
+    build.includes(info.include_paths).file("native/spectrum.c");
+  }
   build.flag_if_supported("-std=c11").compile("music_native");
 }

@@ -11,7 +11,7 @@ use ratatui::{
   widgets::{List, ListItem, Paragraph, Wrap},
 };
 
-use super::{dialogs, spectrum::Demo, state::View};
+use super::{dialogs, spectrum::Spectrum, state::View};
 use crate::player::title;
 
 const COVER_WIDTH: u16 = 16;
@@ -132,8 +132,8 @@ pub(super) fn draw(
     heading.push(Span::raw("  ·  Connecting"));
   }
   frame.render_widget(Paragraph::new(Line::from(heading)), header);
-  let list = if let Some(demo) = &view.spectrum {
-    draw_spectrum(frame, body, demo, state, &palette);
+  let list = if let Some(spectrum) = &view.spectrum {
+    draw_spectrum(frame, body, spectrum, state, &palette);
     Rect::default()
   } else {
     if let Some(state) = state
@@ -220,7 +220,7 @@ pub(super) fn draw(
 fn draw_spectrum(
   frame: &mut Frame,
   area: Rect,
-  demo: &Demo,
+  spectrum: &Spectrum,
   state: Option<&Snapshot>,
   palette: &Palette,
 ) {
@@ -228,22 +228,26 @@ fn draw_spectrum(
     let path = state.current.and_then(|index| state.tracks.get(index))?;
     Some(title(&state.media, path))
   });
-  let show_track = area.height >= 10 && track.is_some();
+  let subtitle = if spectrum.status().is_empty() {
+    track.filter(|_| area.height >= 10)
+  } else {
+    Some(spectrum.status().to_owned())
+  };
   let [heading, canvas] = Layout::vertical([
-    Constraint::Length(1 + u16::from(show_track)),
+    Constraint::Length(1 + u16::from(subtitle.is_some())),
     Constraint::Min(0),
   ])
   .areas(area);
   let mut lines = vec![Line::styled(
-    "Spectrum demo · Simulated",
+    "Live spectrum",
     palette.accent().add_modifier(Modifier::BOLD),
   )];
-  if let Some(track) = track.filter(|_| show_track) {
-    lines.push(Line::styled(clean(&track), palette.muted()));
+  if let Some(subtitle) = subtitle {
+    lines.push(Line::styled(clean(&subtitle), palette.muted()));
   }
   frame.render_widget(Paragraph::new(lines).centered(), heading);
   if canvas.height >= 5 && canvas.width >= 12 {
-    demo.draw(frame, canvas, palette.color);
+    spectrum.draw(frame, canvas, palette.color);
   } else {
     frame.render_widget(
       Paragraph::new("Enlarge the terminal to see the spectrum")

@@ -158,7 +158,7 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette:
   )];
   if view.spectrum.is_some() {
     rows.push((
-      "Spectrum demo",
+      "Live spectrum",
       &[("v / Esc", "Return to the library"), ("q", "Detach")][..],
     ));
   } else {
@@ -172,7 +172,7 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette:
       &[
         ("↑↓ / j / k", "Select"),
         ("s / S", "Save / save as"),
-        ("v", "Open spectrum demo"),
+        ("v", "Open live spectrum"),
         ("q", "Detach"),
       ][..],
     ));
