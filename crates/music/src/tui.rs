@@ -80,6 +80,7 @@ enum Update {
   State(Box<Snapshot>),
   Disconnected(String),
   CommandNotice(String),
+  PlaylistOpened,
   Cover(PathBuf, Option<RgbImage>),
 }
 
@@ -152,6 +153,11 @@ pub fn run(socket: &Path) -> Result<()> {
       }
       Ok(Update::CommandNotice(message)) => {
         view.notice = Some(message);
+        dirty = true;
+        continue;
+      }
+      Ok(Update::PlaylistOpened) => {
+        view.open_playlist(state.as_deref());
         dirty = true;
         continue;
       }
@@ -242,6 +248,10 @@ fn send_commands(socket: &Path, commands: Receiver<Action>, output: &SyncSender<
   for action in commands {
     let result = action.resolve(|| ipc::status(socket)).and_then(|command| {
       let (command, notice) = match command {
+        command @ Command::Load { .. } => {
+          ipc::send(socket, command)?;
+          return Ok(Some(Update::PlaylistOpened));
+        }
         Command::Enqueue { paths, play } => {
           let paths = media_files(paths, &env::current_dir()?)?;
           let notice = match paths.len() {
@@ -258,11 +268,11 @@ fn send_commands(socket: &Path, commands: Receiver<Action>, output: &SyncSender<
         command => (command, None),
       };
       ipc::send(socket, command)?;
-      Ok(notice)
+      Ok(notice.map(Update::CommandNotice))
     });
-    let notice = result.unwrap_or_else(|error| Some(error.to_string()));
-    if let Some(notice) = notice
-      && output.send(Update::CommandNotice(notice)).is_err()
+    let update = result.unwrap_or_else(|error| Some(Update::CommandNotice(error.to_string())));
+    if let Some(update) = update
+      && output.send(update).is_err()
     {
       break;
     }

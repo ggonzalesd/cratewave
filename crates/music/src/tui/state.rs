@@ -88,6 +88,16 @@ pub(super) struct View {
 }
 
 impl View {
+  pub(super) fn open_playlist(&mut self, state: Option<&Snapshot>) {
+    self.playlists = false;
+    self.query.clear();
+    self.list = ListState::default();
+    self.notice = None;
+    if let Some(state) = state {
+      self.select(0, state);
+    }
+  }
+
   pub(super) fn accept(&mut self, state: &Snapshot) {
     self.received_at = Some(Instant::now());
     self.select(self.list.selected().unwrap_or_default(), state);
@@ -228,7 +238,7 @@ impl View {
       return Some(Action::Command(Command::Save { name }));
     }
     let input = match key.code {
-      KeyCode::Char('a') => Some(Input::Add),
+      KeyCode::Char('a') if !self.playlists => Some(Input::Add),
       KeyCode::Char('s' | 'S') => Some(Input::Save),
       KeyCode::Char('/') if !self.playlists => Some(Input::Search),
       KeyCode::Char('?') => {

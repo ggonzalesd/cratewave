@@ -127,34 +127,42 @@ impl Player {
         let paths = local_files(paths)?;
         ensure!(!paths.is_empty(), "select at least one file");
         let first = self.queue.tracks.len();
-        self.queue.append(paths);
-        if play {
-          self.open(first, false, 0.0)?;
+        self.edit_tracks(|queue| {
+          queue.append(paths);
+          Ok(())
+        })?;
+        if !play {
+          return Ok(());
         }
+        self.open(first, false, 0.0)?;
       }
       Command::Select { index } => self.open(index, false, 0.0)?,
       Command::Remove { index } => {
         let was_current = self.queue.current == Some(index);
         let was_playing = self.playback == Playback::Playing;
-        if was_current {
-          self.stop()?;
+        self.edit_tracks(|queue| {
+          ensure!(queue.remove(index), "queue entry does not exist");
+          Ok(())
+        })?;
+        if !was_current {
+          return Ok(());
         }
-        ensure!(self.queue.remove(index), "queue entry does not exist");
-        if was_current {
-          self.media = Media::default();
-          self.duration = None;
-          if !self.queue.tracks.is_empty() {
-            let replacement = index.min(self.queue.tracks.len() - 1);
-            if let Err(error) = self.open(replacement, !was_playing, 0.0) {
-              self.error = Some(error.to_string());
-            }
+        self.stop()?;
+        self.media = Media::default();
+        self.duration = None;
+        if !self.queue.tracks.is_empty() {
+          let replacement = index.min(self.queue.tracks.len() - 1);
+          if let Err(error) = self.open(replacement, !was_playing, 0.0) {
+            self.error = Some(error.to_string());
           }
         }
       }
-      Command::Move { from, to } => ensure!(
-        self.queue.move_track(from, to),
-        "queue entry does not exist"
-      ),
+      Command::Move { from, to } => {
+        return self.edit_tracks(|queue| {
+          ensure!(queue.move_track(from, to), "queue entry does not exist");
+          Ok(())
+        });
+      }
       Command::Volume { value } => {
         ensure!(
           (0.0..=100.0).contains(&value),
@@ -212,6 +220,16 @@ impl Player {
       }
     }
     self.save()
+  }
+
+  fn edit_tracks(&mut self, edit: impl FnOnce(&mut Queue) -> Result<()>) -> Result<()> {
+    let mut queue = self.queue.clone();
+    edit(&mut queue)?;
+    queue.sync_active_playlist();
+    write_atomic(&self.storage, &serde_json::to_vec_pretty(&queue)?)?;
+    self.queue = queue;
+    self.saved_at = Instant::now();
+    Ok(())
   }
 
   fn save_playlist(&mut self, name: String, tracks: Vec<PathBuf>, active: bool) -> Result<()> {

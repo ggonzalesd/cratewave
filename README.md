@@ -50,10 +50,12 @@ ejecuta `music shutdown` y vuelve a abrir la TUI cuando se haya detenido.
 
 La TUI adapta el diseño al ancho de la terminal. `a` agrega archivos o
 carpetas. Las carpetas se recorren por orden de ruta, incluidas las subcarpetas.
-`playlist import` crea una lista aparte y deja intacta la cola actual. `s`
-actualiza la playlist activa con la cola actual o pide un nombre si no hay
-ninguna. `S` abre Guardar como. Para asociar una lista de una sesión antigua,
-cárgala una vez desde la vista de playlists. `Tab` cambia entre cola y playlists, `J/K`
+`playlist import` crea una lista aparte y deja intacta la cola actual.
+En la vista de playlists, selecciona una y pulsa `Enter` para abrir sus
+pistas. Agregar, quitar o reordenar pistas dentro de la playlist abierta
+actualiza esa misma lista al instante. `s` guarda la playlist activa o pide
+un nombre si no hay ninguna. `S` abre Guardar como. `Tab` cambia entre la
+vista de pistas y el catálogo de playlists, `J/K`
 mueve la entrada seleccionada y `/` filtra la cola mientras escribes.
 `Enter` conserva el filtro y `Esc` lo cancela o lo borra. Pulsa `?` para ver
 los atajos. Las flechas izquierda y derecha saltan cinco segundos, y un clic

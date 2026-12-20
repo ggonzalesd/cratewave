@@ -170,6 +170,63 @@ fn queue_and_position_survive_player_restart() -> Result<()> {
 }
 
 #[test]
+fn editing_an_open_playlist_persists_without_saving_again() -> Result<()> {
+  use player_protocol::Command;
+
+  let directory = tempfile::tempdir()?;
+  let first = directory.path().join("first.wav");
+  let second = directory.path().join("second.wav");
+  let third = directory.path().join("third.wav");
+  for path in [&first, &second, &third] {
+    test_wave(path)?;
+  }
+  let create_player = || {
+    crate::player::Player::with_engine(
+      directory.path().join("state.json"),
+      directory.path().to_path_buf(),
+      Engine::with_audio_output(Some(c"null"))?,
+    )
+  };
+  let mut player = create_player()?;
+  for name in ["editing", "other"] {
+    player.handle(Command::ImportPlaylist {
+      name: name.to_owned(),
+      paths: vec![first.clone(), second.clone()],
+    })?;
+  }
+  player.handle(Command::Enqueue {
+    paths: vec![third.clone()],
+    play: false,
+  })?;
+  assert_eq!(player.snapshot().playlists["editing"], 2);
+  assert_eq!(player.snapshot().playlists["other"], 2);
+  let load = || Command::Load {
+    name: "editing".to_owned(),
+  };
+  player.handle(load())?;
+  player.handle(Command::Enqueue {
+    paths: vec![third.clone()],
+    play: false,
+  })?;
+  assert_eq!(player.snapshot().playlists["editing"], 3);
+  assert_eq!(player.snapshot().playlists["other"], 2);
+  player.handle(load())?;
+  assert_eq!(
+    player.snapshot().tracks,
+    [first.clone(), second, third.clone()]
+  );
+  player.handle(Command::Move { from: 2, to: 1 })?;
+  player.handle(Command::Remove { index: 2 })?;
+  drop(player);
+
+  let mut player = create_player()?;
+  player.handle(load())?;
+  assert_eq!(player.snapshot().tracks, [first, third]);
+  assert_eq!(player.snapshot().playlists["other"], 2);
+  Ok(())
+}
+
+#[test]
 fn mp3_opus_and_avi_play_through_the_native_backend() -> Result<()> {
   use std::process::Command;
 

@@ -126,7 +126,10 @@ impl Queue {
       true
     });
     self.current = match self.current {
-      Some(current) if current == index => None,
+      Some(current) if current == index => {
+        self.position = 0.0;
+        None
+      }
       Some(current) if current > index => Some(current - 1),
       current => current,
     };
@@ -158,6 +161,14 @@ impl Queue {
     self.current = None;
     self.position = 0.0;
     self.rebuild_shuffle();
+  }
+
+  pub fn sync_active_playlist(&mut self) {
+    if let Some(name) = &self.active_playlist
+      && let Some(tracks) = self.playlists.get_mut(name)
+    {
+      tracks.clone_from(&self.tracks);
+    }
   }
 
   pub fn normalize(&mut self) {
