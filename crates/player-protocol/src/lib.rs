@@ -1,0 +1,83 @@
+#![forbid(unsafe_code)]
+
+use std::{collections::BTreeMap, path::PathBuf};
+
+use player_core::{Filter, Repeat};
+use serde::{Deserialize, Serialize};
+
+pub const VERSION: u16 = 1;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Request {
+  pub version: u16,
+  pub command: Command,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Command {
+  Status,
+  Play,
+  Pause,
+  Toggle,
+  Stop,
+  Next,
+  Previous,
+  Seek { seconds: f64 },
+  SeekRelative { seconds: f64 },
+  Enqueue { paths: Vec<PathBuf>, play: bool },
+  Select { index: usize },
+  Remove { index: usize },
+  Move { from: usize, to: usize },
+  Volume { value: f64 },
+  Filter { preset: Filter },
+  Repeat { mode: Repeat },
+  Shuffle { enabled: bool },
+  Save { name: String },
+  Load { name: String },
+  Delete { name: String },
+  Shutdown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Playback {
+  #[default]
+  Stopped,
+  Paused,
+  Playing,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Media {
+  pub title: Option<String>,
+  pub artist: Option<String>,
+  pub album: Option<String>,
+  pub cover: Option<PathBuf>,
+  pub waveform: Vec<[i16; 2]>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Snapshot {
+  pub playback: Playback,
+  pub tracks: Vec<PathBuf>,
+  pub current: Option<usize>,
+  pub track_serial: u64,
+  pub position: f64,
+  pub duration: Option<f64>,
+  pub volume: f64,
+  pub filter: Filter,
+  pub repeat: Repeat,
+  pub shuffle: bool,
+  pub playlists: BTreeMap<String, usize>,
+  pub media: Media,
+  pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+  State { state: Box<Snapshot> },
+  Ok,
+  Error { message: String },
+}

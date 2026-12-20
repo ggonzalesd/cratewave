@@ -1,0 +1,229 @@
+use std::{
+  fs,
+  path::Path,
+  thread,
+  time::{Duration, Instant},
+};
+
+use anyhow::{Result, ensure};
+use player_core::Filter;
+
+use crate::{
+  engine::{Engine, Event},
+  media::Analyzer,
+};
+
+fn test_wave(path: &Path) -> Result<()> {
+  let pcm: Vec<_> = (0..8_000)
+    .flat_map(|index| {
+      let sample = if index % 20 < 10 { 2500_i16 } else { -2500_i16 };
+      sample.to_le_bytes()
+    })
+    .collect();
+  let length = pcm.len() as u32;
+  let mut wav = b"RIFF".to_vec();
+  wav.extend_from_slice(&(36 + length).to_le_bytes());
+  wav.extend_from_slice(b"WAVEfmt ");
+  wav.extend_from_slice(&16_u32.to_le_bytes());
+  wav.extend_from_slice(&1_u16.to_le_bytes());
+  wav.extend_from_slice(&1_u16.to_le_bytes());
+  wav.extend_from_slice(&8_000_u32.to_le_bytes());
+  wav.extend_from_slice(&16_000_u32.to_le_bytes());
+  wav.extend_from_slice(&2_u16.to_le_bytes());
+  wav.extend_from_slice(&16_u16.to_le_bytes());
+  wav.extend_from_slice(b"data");
+  wav.extend_from_slice(&length.to_le_bytes());
+  wav.extend_from_slice(&pcm);
+  fs::write(path, wav)?;
+  Ok(())
+}
+
+#[test]
+fn libav_extracts_peaks_and_finds_local_artwork() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let path = dir.path().join("tone.wav");
+  let cover = dir.path().join("cover.png");
+  test_wave(&path)?;
+  image::RgbImage::new(2, 2).save(&cover)?;
+  let analyzer = Analyzer::start(dir.path().to_path_buf());
+  analyzer.request(12, path.clone());
+  let (serial, media) = analyzer.results.recv_timeout(Duration::from_secs(4))?;
+  assert_eq!(serial, 12);
+  assert_eq!(media.cover, Some(cover));
+  assert!(media.waveform.len() > 400);
+  assert!(
+    media
+      .waveform
+      .iter()
+      .any(|[min, max]| *min < -2000 && *max > 2000)
+  );
+  analyzer.request(13, path);
+  assert_eq!(
+    analyzer.results.recv_timeout(Duration::from_secs(4))?,
+    (13, media)
+  );
+  Ok(())
+}
+
+#[test]
+fn libmpv_decodes_audio_and_applies_presets() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let path = dir.path().join("tone.wav");
+  test_wave(&path)?;
+  let mut engine = Engine::with_audio_output(Some(c"null"))?;
+  engine.property(c"pause", "yes")?;
+  engine.open(path.to_str().expect("UTF-8 test path"))?;
+  let started = Instant::now();
+  let mut loaded = false;
+  let mut duration = None;
+  while !loaded || duration.is_none() {
+    match engine.poll() {
+      Some(Event::Loaded) => loaded = true,
+      Some(Event::Duration(value)) => duration = Some(value),
+      Some(Event::Failed(_, error)) => anyhow::bail!("{error}"),
+      None => thread::sleep(Duration::from_millis(10)),
+      _ => {}
+    }
+    ensure!(
+      started.elapsed() < Duration::from_secs(4),
+      "libmpv did not decode the test track"
+    );
+  }
+  assert!((duration.unwrap_or(0.0) - 1.0).abs() < 0.05);
+  engine.set_filter(Filter::Bass)?;
+  engine.set_filter(Filter::Voice)?;
+  engine.set_filter(Filter::Off)?;
+  Ok(())
+}
+
+#[test]
+fn queue_and_position_survive_player_restart() -> Result<()> {
+  use player_protocol::{Command, Playback, Snapshot};
+
+  fn wait_for(
+    player: &mut crate::player::Player,
+    matches: impl Fn(&Snapshot) -> bool,
+  ) -> Result<Snapshot> {
+    let start = Instant::now();
+    loop {
+      player.tick()?;
+      let state = player.snapshot();
+      if matches(&state) {
+        return Ok(state);
+      }
+      ensure!(
+        start.elapsed() < Duration::from_secs(4),
+        "unexpected playback state: {:?}",
+        state
+      );
+      thread::sleep(Duration::from_millis(10));
+    }
+  }
+
+  let base = tempfile::tempdir()?;
+  let first = base.path().join("first.wav");
+  let second = base.path().join("second.wav");
+  test_wave(&first)?;
+  test_wave(&second)?;
+  let state_file = base.path().join("state.json");
+  let new_player = || {
+    crate::player::Player::with_engine(
+      state_file.clone(),
+      base.path().to_path_buf(),
+      Engine::with_audio_output(Some(c"null"))?,
+    )
+  };
+  let mut player = new_player()?;
+  player.handle(Command::Enqueue {
+    paths: vec![first, second],
+    play: true,
+  })?;
+  player.handle(Command::Pause)?;
+  wait_for(&mut player, |state| state.duration.is_some())?;
+  player.handle(Command::Save {
+    name: "test".to_owned(),
+  })?;
+  player.handle(Command::Seek { seconds: 0.55 })?;
+  wait_for(&mut player, |state| state.position >= 0.5)?;
+  drop(player);
+
+  let mut restored = new_player()?;
+  let state = wait_for(&mut restored, |state| {
+    state.duration.is_some() && state.position >= 0.5
+  })?;
+  assert_eq!(state.playback, Playback::Paused);
+  assert_eq!(state.tracks.len(), 2);
+  assert_eq!(state.playlists["test"], 2);
+  restored.handle(Command::Next)?;
+  let state = wait_for(&mut restored, |state| {
+    state.duration.is_some() && state.current == Some(1)
+  })?;
+  assert_eq!(state.playback, Playback::Playing);
+  Ok(())
+}
+
+#[test]
+fn mp3_opus_and_avi_play_through_the_native_backend() -> Result<()> {
+  use std::process::Command;
+
+  let directory = tempfile::tempdir()?;
+  let source = directory.path().join("tone.wav");
+  test_wave(&source)?;
+  let analyzer = Analyzer::start(directory.path().to_path_buf());
+
+  for (index, (extension, codec)) in [
+    ("mp3", "libmp3lame"),
+    ("opus", "libopus"),
+    ("avi", "pcm_s16le"),
+  ]
+  .into_iter()
+  .enumerate()
+  {
+    let path = directory.path().join(format!("tone.{extension}"));
+    let mut ffmpeg = Command::new("ffmpeg");
+    ffmpeg.args(["-nostdin", "-v", "error", "-i"]).arg(&source);
+    if extension == "avi" {
+      ffmpeg.args([
+        "-f",
+        "lavfi",
+        "-i",
+        "color=size=32x32:duration=1",
+        "-map",
+        "1:v:0",
+        "-map",
+        "0:a:0",
+        "-c:v",
+        "mpeg4",
+        "-threads:v",
+        "1",
+      ]);
+    }
+    let status = ffmpeg.args(["-c:a", codec]).arg(&path).status()?;
+    assert!(status.success(), "failed to create {extension} fixture");
+    analyzer.request(index as u64, path.clone());
+    let (serial, media) = analyzer.results.recv_timeout(Duration::from_secs(4))?;
+    assert_eq!(serial, index as u64);
+    assert!(
+      !media.waveform.is_empty(),
+      "{extension} had no decoded audio samples"
+    );
+
+    let mut engine = Engine::with_audio_output(Some(c"null"))?;
+    engine.property(c"pause", "yes")?;
+    engine.open(path.to_str().expect("UTF-8 test path"))?;
+    let started = Instant::now();
+    loop {
+      match engine.poll() {
+        Some(Event::Loaded) => break,
+        Some(Event::Failed(_, error)) => anyhow::bail!("{extension}: {error}"),
+        None => thread::sleep(Duration::from_millis(10)),
+        _ => {}
+      }
+      ensure!(
+        started.elapsed() < Duration::from_secs(4),
+        "{extension} did not load"
+      );
+    }
+  }
+  Ok(())
+}

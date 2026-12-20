@@ -1,0 +1,13 @@
+[tools]
+rust = "1.100.0"
+
+[env]
+CARGO_TARGET_DIR = "{{config_root}}/target"
+
+[tasks.check]
+description = "Check formatting, lint and test"
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo test --workspace",
+]

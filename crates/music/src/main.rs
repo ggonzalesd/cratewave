@@ -1,0 +1,192 @@
+#![deny(unsafe_code)]
+
+#[allow(unsafe_code)]
+mod engine;
+mod ipc;
+#[allow(unsafe_code)]
+mod media;
+mod mpris;
+mod paths;
+mod player;
+mod server;
+mod tui;
+
+use std::path::PathBuf;
+
+use anyhow::{Result, ensure};
+use clap::{Parser, Subcommand, ValueEnum};
+use player_core::{Filter, Repeat};
+use player_protocol::Command;
+
+use crate::paths::{Paths, local_files};
+
+#[derive(Parser)]
+#[command(
+  version,
+  about = "A terminal music player with a persistent background server"
+)]
+struct Args {
+  #[command(subcommand)]
+  action: Option<Action>,
+}
+
+#[derive(Subcommand)]
+enum Action {
+  /// Open a terminal client.
+  Tui,
+  /// Play the selected track, or append files and play the first new track.
+  Play {
+    files: Vec<PathBuf>,
+  },
+  /// Add files to the end of the queue.
+  Enqueue {
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+  },
+  Pause,
+  Toggle,
+  Stop,
+  Next,
+  Previous,
+  Seek {
+    seconds: f64,
+  },
+  Select {
+    entry: usize,
+  },
+  Remove {
+    entry: usize,
+  },
+  Move {
+    from: usize,
+    to: usize,
+  },
+  Volume {
+    value: f64,
+  },
+  Filter {
+    preset: Preset,
+  },
+  Repeat {
+    mode: LoopMode,
+  },
+  Shuffle {
+    enabled: bool,
+  },
+  #[command(subcommand)]
+  Playlist(Playlist),
+  /// Print the current player state as JSON.
+  Status,
+  /// Save the session and stop the background server.
+  Shutdown,
+  #[command(hide = true)]
+  Serve {
+    #[arg(long)]
+    detach: bool,
+  },
+}
+
+#[derive(Subcommand)]
+enum Playlist {
+  List,
+  Save { name: String },
+  Load { name: String },
+  Delete { name: String },
+}
+
+#[derive(Clone, ValueEnum)]
+enum Preset {
+  Off,
+  Bass,
+  Voice,
+}
+
+#[derive(Clone, ValueEnum)]
+enum LoopMode {
+  Off,
+  Track,
+  Queue,
+}
+
+fn entry(number: usize) -> Result<usize> {
+  ensure!(number > 0, "queue entries start at 1");
+  Ok(number - 1)
+}
+
+fn main() -> Result<()> {
+  let args = Args::parse();
+  let paths = Paths::discover()?;
+  let socket = paths.socket();
+  let command = match args.action.unwrap_or(Action::Tui) {
+    Action::Serve { detach } => return server::run(paths, detach),
+    Action::Tui => {
+      tui::require_terminal()?;
+      server::ensure_running(&paths)?;
+      return tui::run(&socket);
+    }
+    Action::Status => {
+      println!("{}", serde_json::to_string_pretty(&ipc::status(&socket)?)?);
+      return Ok(());
+    }
+    Action::Playlist(Playlist::List) => {
+      for (name, count) in ipc::status(&socket)?.playlists {
+        println!("{name}\t{count}");
+      }
+      return Ok(());
+    }
+    Action::Shutdown => {
+      ipc::send(&socket, Command::Shutdown)?;
+      return Ok(());
+    }
+    Action::Play { files } if files.is_empty() => Command::Play,
+    Action::Play { files } => Command::Enqueue {
+      paths: local_files(files)?,
+      play: true,
+    },
+    Action::Enqueue { files } => Command::Enqueue {
+      paths: local_files(files)?,
+      play: false,
+    },
+    Action::Pause => Command::Pause,
+    Action::Toggle => Command::Toggle,
+    Action::Stop => Command::Stop,
+    Action::Next => Command::Next,
+    Action::Previous => Command::Previous,
+    Action::Seek { seconds } => Command::Seek { seconds },
+    Action::Select { entry: number } => Command::Select {
+      index: entry(number)?,
+    },
+    Action::Remove { entry: number } => Command::Remove {
+      index: entry(number)?,
+    },
+    Action::Move { from, to } => Command::Move {
+      from: entry(from)?,
+      to: entry(to)?,
+    },
+    Action::Volume { value } => Command::Volume { value },
+    Action::Filter { preset } => Command::Filter {
+      preset: match preset {
+        Preset::Off => Filter::Off,
+        Preset::Bass => Filter::Bass,
+        Preset::Voice => Filter::Voice,
+      },
+    },
+    Action::Repeat { mode } => Command::Repeat {
+      mode: match mode {
+        LoopMode::Off => Repeat::Off,
+        LoopMode::Track => Repeat::Track,
+        LoopMode::Queue => Repeat::Queue,
+      },
+    },
+    Action::Shuffle { enabled } => Command::Shuffle { enabled },
+    Action::Playlist(Playlist::Save { name }) => Command::Save { name },
+    Action::Playlist(Playlist::Load { name }) => Command::Load { name },
+    Action::Playlist(Playlist::Delete { name }) => Command::Delete { name },
+  };
+  server::ensure_running(&paths)?;
+  ipc::send(&socket, command)?;
+  Ok(())
+}
+
+#[cfg(test)]
+mod tests;

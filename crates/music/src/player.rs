@@ -1,0 +1,355 @@
+use std::{
+  fs, io,
+  path::{Path, PathBuf},
+  time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use player_core::{Queue, Repeat};
+use player_protocol::{Command, Media, Playback, Snapshot};
+
+use crate::{
+  engine::{Engine, Event},
+  media::Analyzer,
+  paths::{local_files, write_atomic},
+};
+
+pub struct Player {
+  queue: Queue,
+  engine: Engine,
+  analyzer: Analyzer,
+  storage: PathBuf,
+  playback: Playback,
+  duration: Option<f64>,
+  media: Media,
+  track_serial: u64,
+  pending_seek: Option<f64>,
+  engine_entry: Option<i64>,
+  load_started: bool,
+  error: Option<String>,
+  saved_at: Instant,
+}
+
+impl Player {
+  pub fn new(storage: PathBuf, cache: PathBuf) -> Result<Self> {
+    Self::with_engine(storage, cache, Engine::start()?)
+  }
+
+  pub(crate) fn with_engine(storage: PathBuf, cache: PathBuf, mut engine: Engine) -> Result<Self> {
+    let mut queue: Queue = match fs::read(&storage) {
+      Ok(data) => serde_json::from_slice(&data)
+        .with_context(|| format!("cannot read saved state at {}", storage.display()))?,
+      Err(error) if error.kind() == io::ErrorKind::NotFound => Queue::default(),
+      Err(error) => return Err(error.into()),
+    };
+    queue.normalize();
+    engine.property(c"volume", &queue.volume.to_string())?;
+    engine.set_filter(queue.filter)?;
+    let mut player = Self {
+      queue,
+      engine,
+      analyzer: Analyzer::start(cache),
+      storage,
+      playback: Playback::Stopped,
+      duration: None,
+      media: Media::default(),
+      track_serial: 0,
+      pending_seek: None,
+      engine_entry: None,
+      load_started: false,
+      error: None,
+      saved_at: Instant::now(),
+    };
+    if let Some(index) = player.queue.current
+      && let Err(error) = player.open(index, true, player.queue.position)
+    {
+      player.error = Some(error.to_string());
+    }
+    Ok(player)
+  }
+
+  pub fn snapshot(&self) -> Snapshot {
+    Snapshot {
+      playback: self.playback,
+      tracks: self.queue.tracks.clone(),
+      current: self.queue.current,
+      track_serial: self.track_serial,
+      position: self.queue.position,
+      duration: self.duration,
+      volume: self.queue.volume,
+      filter: self.queue.filter,
+      repeat: self.queue.repeat,
+      shuffle: self.queue.shuffle,
+      playlists: self
+        .queue
+        .playlists
+        .iter()
+        .map(|(name, tracks)| (name.clone(), tracks.len()))
+        .collect(),
+      media: self.media.clone(),
+      error: self.error.clone(),
+    }
+  }
+
+  pub fn handle(&mut self, command: Command) -> Result<()> {
+    match command {
+      Command::Play => self.resume()?,
+      Command::Pause => {
+        if self.playback != Playback::Stopped {
+          self.pause(true)?;
+        }
+      }
+      Command::Toggle if self.playback == Playback::Playing => self.pause(true)?,
+      Command::Toggle => self.resume()?,
+      Command::Stop => self.stop()?,
+      Command::Next => {
+        if let Some(index) = self.queue.next_index(false) {
+          self.open(index, false, 0.0)?;
+        }
+      }
+      Command::Previous => {
+        if let Some(index) = self.queue.previous_index() {
+          self.open(index, false, 0.0)?;
+        }
+      }
+      Command::Seek { seconds } => self.seek(seconds)?,
+      Command::SeekRelative { seconds } => self.seek(self.queue.position + seconds)?,
+      Command::Enqueue { paths, play } => {
+        let paths = local_files(paths)?;
+        ensure!(!paths.is_empty(), "select at least one file");
+        let first = self.queue.tracks.len();
+        self.queue.append(paths);
+        if play {
+          self.open(first, false, 0.0)?;
+        }
+      }
+      Command::Select { index } => self.open(index, false, 0.0)?,
+      Command::Remove { index } => {
+        let was_current = self.queue.current == Some(index);
+        let was_playing = self.playback == Playback::Playing;
+        if was_current {
+          self.stop()?;
+        }
+        ensure!(self.queue.remove(index), "queue entry does not exist");
+        if was_current {
+          self.media = Media::default();
+          self.duration = None;
+          if !self.queue.tracks.is_empty() {
+            let replacement = index.min(self.queue.tracks.len() - 1);
+            if let Err(error) = self.open(replacement, !was_playing, 0.0) {
+              self.error = Some(error.to_string());
+            }
+          }
+        }
+      }
+      Command::Move { from, to } => ensure!(
+        self.queue.move_track(from, to),
+        "queue entry does not exist"
+      ),
+      Command::Volume { value } => {
+        ensure!(
+          (0.0..=100.0).contains(&value),
+          "volume must be between 0 and 100"
+        );
+        self.engine.property(c"volume", &value.to_string())?;
+        self.queue.volume = value;
+      }
+      Command::Filter { preset } => {
+        self.engine.set_filter(preset)?;
+        self.queue.filter = preset;
+      }
+      Command::Repeat { mode } => self.queue.repeat = mode,
+      Command::Shuffle { enabled } => self.queue.set_shuffle(enabled),
+      Command::Save { name } => {
+        ensure!(!name.trim().is_empty(), "playlist name is empty");
+        self.queue.playlists.insert(name, self.queue.tracks.clone());
+      }
+      Command::Load { name } => {
+        let tracks = self
+          .queue
+          .playlists
+          .get(&name)
+          .context("playlist does not exist")?
+          .clone();
+        self.stop()?;
+        self.queue.replace(tracks);
+        self.media = Media::default();
+        if !self.queue.tracks.is_empty() {
+          self.open(0, true, 0.0)?;
+        }
+      }
+      Command::Delete { name } => {
+        ensure!(
+          self.queue.playlists.remove(&name).is_some(),
+          "playlist does not exist"
+        );
+      }
+      Command::Status | Command::Shutdown => unreachable!("handled by the server"),
+    }
+    self.save()
+  }
+
+  pub fn tick(&mut self) -> Result<()> {
+    while let Some(event) = self.engine.poll() {
+      let result = match event {
+        Event::Start(entry) => {
+          self.load_started = Some(entry) == self.engine_entry;
+          Ok(())
+        }
+        Event::Loaded if self.load_started => self.file_loaded(),
+        Event::Position(value)
+          if self.pending_seek.is_none() && self.playback != Playback::Stopped =>
+        {
+          self.queue.position = value;
+          Ok(())
+        }
+        Event::Duration(value) if self.load_started && value.is_finite() && value > 0.0 => {
+          self.duration = Some(value);
+          Ok(())
+        }
+        Event::Finished(entry) if Some(entry) == self.engine_entry => self.finish(),
+        Event::Failed(entry, error) if Some(entry) == self.engine_entry => {
+          self.stop()?;
+          self.error = Some(format!("libmpv: {error}"));
+          self.save()
+        }
+        Event::Shutdown => bail!("libmpv shut down unexpectedly"),
+        _ => Ok(()),
+      };
+      if let Err(error) = result {
+        self.error = Some(error.to_string());
+      }
+    }
+    for (serial, media) in self.analyzer.results.try_iter() {
+      if serial == self.track_serial && self.queue.current.is_some() {
+        self.media = media;
+      }
+    }
+    if self.playback == Playback::Playing && self.saved_at.elapsed() >= Duration::from_secs(3) {
+      self.save()?;
+    }
+    Ok(())
+  }
+
+  pub fn save(&mut self) -> Result<()> {
+    write_atomic(&self.storage, &serde_json::to_vec_pretty(&self.queue)?)?;
+    self.saved_at = Instant::now();
+    Ok(())
+  }
+
+  fn open(&mut self, index: usize, paused: bool, position: f64) -> Result<()> {
+    let path = self
+      .queue
+      .tracks
+      .get(index)
+      .context("queue entry does not exist")?
+      .clone();
+    ensure!(path.is_file(), "file is missing: {}", path.display());
+    let path_text = path.to_str().context("path is not UTF-8")?;
+    self
+      .engine
+      .property(c"pause", if paused { "yes" } else { "no" })?;
+    self.engine_entry = Some(self.engine.open(path_text)?);
+    self.queue.select(index);
+    self.queue.position = position;
+    self.playback = if paused {
+      Playback::Paused
+    } else {
+      Playback::Playing
+    };
+    self.track_serial += 1;
+    self.duration = None;
+    self.media = Media::default();
+    self.pending_seek = Some(position);
+    self.load_started = false;
+    self.error = None;
+    self.analyzer.request(self.track_serial, path);
+    Ok(())
+  }
+
+  fn file_loaded(&mut self) -> Result<()> {
+    if let Some(position) = self.pending_seek.take()
+      && position > 0.0
+    {
+      self.seek(position)?;
+    }
+    Ok(())
+  }
+
+  fn pause(&mut self, paused: bool) -> Result<()> {
+    self
+      .engine
+      .property(c"pause", if paused { "yes" } else { "no" })?;
+    self.playback = if paused {
+      Playback::Paused
+    } else {
+      Playback::Playing
+    };
+    Ok(())
+  }
+
+  fn resume(&mut self) -> Result<()> {
+    if self.playback == Playback::Stopped {
+      if !self.queue.tracks.is_empty() {
+        self.open(self.queue.current.unwrap_or(0), false, self.queue.position)?;
+      }
+    } else {
+      self.pause(false)?;
+    }
+    Ok(())
+  }
+
+  fn seek(&mut self, position: f64) -> Result<()> {
+    ensure!(position.is_finite(), "position must be finite");
+    ensure!(
+      self.playback != Playback::Stopped,
+      "select a playing or paused track"
+    );
+    let position = position.max(0.0).min(self.duration.unwrap_or(f64::MAX));
+    if self.pending_seek.is_some() {
+      self.pending_seek = Some(position);
+    } else {
+      self
+        .engine
+        .command(&["seek", &position.to_string(), "absolute+exact"])?;
+    }
+    self.queue.position = position;
+    Ok(())
+  }
+
+  fn stop(&mut self) -> Result<()> {
+    if self.playback != Playback::Stopped {
+      self.engine.command(&["stop"])?;
+    }
+    self.playback = Playback::Stopped;
+    self.queue.position = 0.0;
+    self.pending_seek = None;
+    self.engine_entry = None;
+    self.load_started = false;
+    Ok(())
+  }
+
+  fn finish(&mut self) -> Result<()> {
+    self.playback = Playback::Stopped;
+    self.queue.position = 0.0;
+    self.pending_seek = None;
+    self.engine_entry = None;
+    self.load_started = false;
+    if let Some(index) = self.queue.next_index(true) {
+      self.open(index, false, 0.0)?;
+    } else if self.queue.repeat == Repeat::Off {
+      self.duration = None;
+    }
+    self.save()
+  }
+}
+
+pub fn title(media: &Media, path: &Path) -> String {
+  media.title.clone().unwrap_or_else(|| {
+    path
+      .file_stem()
+      .and_then(|name| name.to_str())
+      .unwrap_or("Unknown track")
+      .to_owned()
+  })
+}
