@@ -97,6 +97,8 @@ impl Player {
       active_playlist: self.queue.active_playlist.clone(),
       ratings: self.queue.ratings.clone(),
       server_executable: self.executable,
+      server_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+      server_revision: option_env!("CRATEWAVE_BUILD_REVISION").map(str::to_owned),
       server_pid: Some(std::process::id()),
       error: self.error.clone(),
     }

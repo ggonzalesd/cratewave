@@ -8,6 +8,10 @@ CARGO_TARGET_DIR = "{{config_root}}/target"
 description = "Check formatting, lint and test"
 run = [
   "cargo fmt --all -- --check",
-  "cargo clippy --workspace --all-targets -- -D warnings",
-  "cargo test --workspace",
+  "cargo clippy --locked --workspace --all-targets -- -D warnings",
+  "cargo test --locked --workspace",
 ]
+
+[tasks.package]
+description = "Build and verify the Arch Linux x86_64 release archive"
+run = "bash scripts/package-release.sh"

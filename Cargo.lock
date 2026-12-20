@@ -375,6 +375,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "cratewave"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cc",
+ "clap",
+ "crossterm",
+ "dirs",
+ "image",
+ "nix",
+ "pkg-config",
+ "player-core",
+ "player-protocol",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "signal-hook 0.4.6",
+ "tempfile",
+ "url",
+ "zbus",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1068,29 +1091,6 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
-]
-
-[[package]]
-name = "music"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "cc",
- "clap",
- "crossterm",
- "dirs",
- "image",
- "nix",
- "pkg-config",
- "player-core",
- "player-protocol",
- "ratatui",
- "serde",
- "serde_json",
- "signal-hook 0.4.6",
- "tempfile",
- "url",
- "zbus",
 ]
 
 [[package]]

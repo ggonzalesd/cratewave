@@ -1,8 +1,25 @@
-# music
+# Cratewave
 
 Reproductor de archivos locales para Linux. La primera apertura inicia un servidor
 por usuario y las siguientes se conectan a la misma sesión. Puedes cerrar la TUI
 con `q` y la reproducción continúa.
+
+## Instalación
+
+El paquete precompilado de GitHub Releases es para Arch Linux x86_64 y requiere
+las bibliotecas de los paquetes `mpv`, `ffmpeg` y `libpipewire`. El espectro en vivo
+usa PipeWire con WirePlumber.
+
+```sh
+mise use -g github:ggonzalesd/cratewave@latest
+mise exec -- cratewave --version
+mise exec -- cratewave
+```
+
+Mise instala un solo ejecutable. Al abrir Cratewave, este inicia otra instancia
+del mismo ejecutable en segundo plano si todavía no hay un servidor. El cliente
+y el servidor comparten la sesión y el servidor sigue reproduciendo al cerrar
+la TUI.
 
 ## Desarrollo
 
@@ -16,7 +33,7 @@ Las pruebas usan el ejecutable `ffmpeg` para generar muestras de audio.
 mise trust
 mise exec -- cargo build --workspace
 mise run check
-mise exec -- cargo run -p music -- --help
+mise exec -- cargo run -p cratewave -- --help
 ```
 
 El workspace fija el toolchain de Rust en `mise.toml`. El formato de Rust usa
@@ -25,28 +42,29 @@ dos espacios. Los adaptadores nativos están en `crates/music/native`.
 ## Uso
 
 Estos ejemplos usan el binario resultante en el PATH. Durante el desarrollo
-también puedes usar `mise exec -- cargo run -p music --` seguido de los mismos
+también puedes usar `mise exec -- cargo run -p cratewave --` seguido de los mismos
 argumentos.
 
 ```sh
-music
-music play ~/Music/tema.opus
-music enqueue ~/Music/otro.mp3 ~/Music/video.avi
-music enqueue ~/Music/álbum
-music playlist save favoritos
-music playlist load favoritos
-music playlist import directo ~/Music/concierto
-music filter bass
-music status
-music shutdown
+cratewave
+cratewave play ~/Music/tema.opus
+cratewave enqueue ~/Music/otro.mp3 ~/Music/video.avi
+cratewave enqueue ~/Music/álbum
+cratewave playlist save favoritos
+cratewave playlist load favoritos
+cratewave playlist import directo ~/Music/concierto
+cratewave filter bass
+cratewave status
+cratewave shutdown
 ```
 
 AVI y otros contenedores de video se abren en modo audio. La cola, las listas
 guardadas, el volumen, el EQ y la posición se guardan en el directorio de estado
 XDG. Al volver a arrancar el servidor, la pista guardada se abre en pausa.
-Si abres un cliente compilado desde otro ejecutable, la TUI te avisa y sigue
-usando el servidor que ya estaba en memoria. Para actualizar el servidor,
-ejecuta `music shutdown` y vuelve a abrir la TUI cuando se haya detenido.
+Cuando la TUI detecta una compilación distinta en el servidor, recomienda
+`cratewave restart`. Ejecútalo desde la versión que quieras usar cuando puedas
+interrumpir la reproducción. El comando guarda la sesión y arranca el servidor
+con el binario seleccionado. La TUI se reconecta y el audio vuelve en pausa.
 
 La TUI adapta el diseño al ancho de la terminal. `a` agrega archivos o
 carpetas. Las carpetas se recorren por orden de ruta, incluidas las subcarpetas.
@@ -73,19 +91,17 @@ En el catálogo, `d` pide confirmación para borrar la playlist. Al quitar
 pistas y playlists, los archivos de audio siguen en disco.
 
 Si tu terminal usa una Nerd Font Mono, abre la TUI con
-`MUSIC_ICONS=nerd music` para activar los iconos. La barra inferior muestra
+`MUSIC_ICONS=nerd cratewave` para activar los iconos. La barra inferior muestra
 el estado de reproducción, volumen, EQ, repetición y reproducción aleatoria.
 
 Pulsa `v` para abrir el espectro circular en braille. El contorno y su eco
-reaccionan al audio de `music` mientras reproduce en PipeWire con WirePlumber.
+reaccionan al audio de Cratewave mientras reproduce en PipeWire con WirePlumber.
 Los controles de reproducción y la forma de onda siguen disponibles. Pulsa
 `v` o `Esc` para volver a la vista anterior.
 
 El espectro en vivo se incluye al compilar si `pkg-config` encuentra
 `libpipewire-0.3`. Usa la salida nativa PipeWire de mpv (`MUSIC_AUDIO_OUTPUT=pipewire`
 al arrancar el servidor si necesitas seleccionarla explícitamente).
-Si el servidor sigue ejecutando una versión anterior, actualízalo una vez con
-`music shutdown` y vuelve a abrir la TUI cuando puedas interrumpir la reproducción.
 
 ## Quickshell
 
@@ -103,10 +119,17 @@ El servidor envía respuestas `state` como JSON por línea, con el estado
 inicial, cambios del reproductor y una actualización al menos cada dos
 segundos mientras la conexión esté activa. La TUI usa esta suscripción y
 recurre a consultas periódicas si se conecta a un servidor anterior.
-`music status` imprime el estado en JSON y `music --help` lista los comandos.
+`cratewave status` imprime el estado en JSON y `cratewave --help` lista los comandos.
 Para aplicar un EQ personalizado, envía
 `{"version":1,"command":{"type":"equalizer","gains":[0,0,0,0,0]}}`.
 Las ganancias en dB corresponden a 80, 250, 1000, 4000 y 12000 Hz.
 Los comandos `copy_to_playlist` y `set_rating` reciben `path` con la ruta
 de una pista de la cola. El primero recibe `name` con la playlist de destino.
 El segundo recibe `rating` de 1 a 5 o `null` para quitar la puntuación.
+
+## Releases
+
+GitHub Actions ejecuta `mise run check` y empaqueta el binario en Arch Linux.
+`mise run package` genera el archivo y su checksum en `dist/`. Un push de una
+etiqueta con formato `v0.1.0` publica el paquete después de verificar que la
+etiqueta coincide con la versión del ejecutable.

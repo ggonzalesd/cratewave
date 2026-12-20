@@ -104,7 +104,7 @@ pub(super) fn draw(
   };
 
   let mut heading = vec![Span::styled(
-    "music",
+    "Cratewave",
     palette.accent().add_modifier(Modifier::BOLD),
   )];
   if view.disconnected {
@@ -126,7 +126,12 @@ pub(super) fn draw(
       )));
     }
     if view.server_update && !compact {
-      heading.push(Span::styled("   Server update available", palette.accent()));
+      let server = state.server_version.as_deref().unwrap_or("unknown");
+      let client = env!("CARGO_PKG_VERSION");
+      heading.push(Span::styled(
+        format!("   Server {server} · Client {client} · Different builds"),
+        palette.accent(),
+      ));
     }
   } else {
     heading.push(Span::raw("  ·  Connecting"));
@@ -166,7 +171,7 @@ pub(super) fn draw(
     (Line::from(format!("{}  ·  ? help", clean(notice))), 0)
   } else if view.server_update {
     (
-      Line::from("Different server build   ·   music shutdown, then reopen to update"),
+      Line::from("cratewave restart   ·   Server is running a different build"),
       0,
     )
   } else {

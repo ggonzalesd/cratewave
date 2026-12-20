@@ -84,6 +84,10 @@ pub struct Snapshot {
   #[serde(default)]
   pub server_executable: Option<[u64; 2]>,
   #[serde(default)]
+  pub server_version: Option<String>,
+  #[serde(default)]
+  pub server_revision: Option<String>,
+  #[serde(default)]
   pub server_pid: Option<u32>,
   pub media: Media,
   pub error: Option<String>,

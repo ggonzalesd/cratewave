@@ -2,7 +2,7 @@ use std::{
   fs::{self, OpenOptions},
   io::{self, BufReader},
   os::unix::{
-    fs::FileTypeExt,
+    fs::{FileTypeExt, MetadataExt},
     net::{UnixListener, UnixStream},
   },
   path::Path,
@@ -19,10 +19,60 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use player_protocol::{Command, Playback, Request, Response, Snapshot, VERSION};
 
-use crate::{ipc, mpris, paths::Paths, player::Player};
+use crate::{
+  ipc, mpris,
+  paths::{Paths, executable_id},
+  player::Player,
+};
 
 const SUBSCRIBERS_LIMIT: usize = 16;
 const HEARTBEAT: Duration = Duration::from_secs(2);
+const START_TIMEOUT: Duration = Duration::from_secs(8);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+pub fn build_matches(state: &Snapshot, executable: Option<[u64; 2]>) -> bool {
+  match (
+    option_env!("CRATEWAVE_BUILD_REVISION"),
+    state.server_revision.as_deref(),
+  ) {
+    (Some(client), Some(server)) => {
+      client == server && state.server_version.as_deref() == Some(env!("CARGO_PKG_VERSION"))
+    }
+    _ => executable.is_none() || executable == state.server_executable,
+  }
+}
+
+pub fn restart(paths: &Paths) -> Result<()> {
+  let socket = paths.socket();
+  if let Some(previous) = socket_id(&socket)?
+    && let Some(stream) = connect_socket(&socket)?
+  {
+    ipc::exchange(stream, Command::Shutdown)?;
+    let deadline = Instant::now() + START_TIMEOUT;
+    while socket_id(&socket)? == Some(previous) {
+      ensure!(
+        Instant::now() < deadline,
+        "the previous Cratewave server is still stopping"
+      );
+      thread::sleep(POLL_INTERVAL);
+    }
+  }
+  ensure_running(paths)?;
+  ensure!(
+    build_matches(&ipc::status(&socket)?, executable_id()),
+    "a different Cratewave build started the server; retry from the intended version"
+  );
+  println!("Cratewave server ready");
+  Ok(())
+}
+
+fn socket_id(path: &Path) -> io::Result<Option<[u64; 2]>> {
+  match fs::symlink_metadata(path) {
+    Ok(metadata) => Ok(Some([metadata.dev(), metadata.ino()])),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) => Err(error),
+  }
+}
 
 #[derive(Default)]
 struct Subscriptions {
@@ -106,8 +156,8 @@ pub fn ensure_running(paths: &Paths) -> Result<()> {
     .stdout(Stdio::null())
     .stderr(stderr)
     .spawn()
-    .context("cannot launch the music server")?;
-  let deadline = Instant::now() + Duration::from_secs(8);
+    .context("cannot launch the Cratewave server")?;
+  let deadline = Instant::now() + START_TIMEOUT;
   let mut child_status = None;
   loop {
     if connect(&socket)? {
@@ -121,23 +171,28 @@ pub fn ensure_running(paths: &Paths) -> Result<()> {
       "server did not start; see {}",
       paths.state.join("server.log").display()
     );
-    thread::sleep(Duration::from_millis(50));
+    thread::sleep(POLL_INTERVAL);
   }
 }
 
 fn connect(socket: &Path) -> Result<bool> {
+  if let Some(stream) = connect_socket(socket)? {
+    ipc::exchange(stream, Command::Status)?;
+    return Ok(true);
+  }
+  Ok(false)
+}
+
+fn connect_socket(socket: &Path) -> Result<Option<UnixStream>> {
   match UnixStream::connect(socket) {
-    Ok(stream) => {
-      ipc::exchange(stream, Command::Status)?;
-      Ok(true)
-    }
+    Ok(stream) => Ok(Some(stream)),
     Err(error)
       if matches!(
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
       ) =>
     {
-      Ok(false)
+      Ok(None)
     }
     Err(error) => Err(error.into()),
   }
@@ -252,10 +307,15 @@ fn serve_client(
         state: Box::new(player.snapshot()),
       },
       Command::Subscribe => return subscriptions.add(stream),
-      Command::Shutdown => {
-        stopping.store(true, Ordering::Relaxed);
-        Response::Ok
-      }
+      Command::Shutdown => match player.save() {
+        Ok(()) => {
+          stopping.store(true, Ordering::Relaxed);
+          Response::Ok
+        }
+        Err(error) => Response::Error {
+          message: error.to_string(),
+        },
+      },
       command => {
         let seek = matches!(command, Command::Seek { .. } | Command::SeekRelative { .. });
         match player.handle(command) {

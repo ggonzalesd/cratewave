@@ -28,7 +28,7 @@ fn failed(error: impl std::fmt::Display) -> fdo::Error {
 impl Root {
   fn raise(&self) -> fdo::Result<()> {
     Err(fdo::Error::NotSupported(
-      "open music from a terminal".to_owned(),
+      "open Cratewave from a terminal".to_owned(),
     ))
   }
 
@@ -55,7 +55,7 @@ impl Root {
 
   #[zbus(property)]
   fn identity(&self) -> &str {
-    "music"
+    "Cratewave"
   }
 
   #[zbus(property, name = "SupportedUriSchemes")]

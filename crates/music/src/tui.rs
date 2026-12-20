@@ -34,6 +34,7 @@ use self::{
 use crate::{
   ipc,
   paths::{executable_id, media_files},
+  server::build_matches,
 };
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(80);
@@ -72,7 +73,7 @@ impl Drop for Screen {
 pub fn require_terminal() -> Result<()> {
   ensure!(
     io::stdin().is_terminal() && io::stdout().is_terminal(),
-    "the TUI needs a terminal; use 'music --help' for command-line controls"
+    "the TUI needs a terminal; use 'cratewave --help' for command-line controls"
   );
   Ok(())
 }
@@ -150,7 +151,7 @@ pub fn run(socket: &Path) -> Result<()> {
           view.notice = None;
           view.disconnected = false;
         }
-        view.server_update = executable.is_some() && snapshot.server_executable != executable;
+        view.server_update = !build_matches(&snapshot, executable);
         view.accept(&snapshot);
         state = Some(snapshot);
         dirty = true;

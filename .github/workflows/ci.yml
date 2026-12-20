@@ -1,0 +1,60 @@
+name: Cratewave
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Check and package on Arch Linux
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 25
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm --needed git mise mpv ffmpeg libpipewire
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the Rust toolchain
+        run: |
+          mise trust
+          mise install
+      - run: mise run check
+      - run: mise run package
+        env:
+          CRATEWAVE_BUILD_REVISION: ${{ github.sha }}
+          CRATEWAVE_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cratewave-linux-x86_64-arch
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish the tagged release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: cratewave-linux-x86_64-arch
+          path: dist
+      - name: Verify and publish the archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        working-directory: dist
+        run: |
+          asset="cratewave-$TAG-linux-x86_64-arch.tar.gz"
+          sha256sum -c "$asset.sha256"
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "$asset" "$asset.sha256"

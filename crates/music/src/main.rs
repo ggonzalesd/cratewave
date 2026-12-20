@@ -28,7 +28,7 @@ use crate::paths::{Paths, media_files, user_path};
 #[derive(Parser)]
 #[command(
   version,
-  about = "A terminal music player with a persistent background server"
+  about = "Cratewave, a terminal music player with a persistent background server"
 )]
 struct Args {
   #[command(subcommand)]
@@ -84,6 +84,8 @@ enum Action {
   Status,
   /// Save the session and stop the background server.
   Shutdown,
+  /// Save the session and restart the server with this build.
+  Restart,
   #[command(hide = true)]
   Serve {
     #[arg(long)]
@@ -154,6 +156,7 @@ fn main() -> Result<()> {
       ipc::send(&socket, Command::Shutdown)?;
       return Ok(());
     }
+    Action::Restart => return server::restart(&paths),
     Action::Play { files } if files.is_empty() => Command::Play,
     Action::Play { files } => Command::Enqueue {
       paths: media_files(files, &env::current_dir()?)?,
