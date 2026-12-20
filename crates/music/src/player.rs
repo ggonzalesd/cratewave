@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use player_core::{MAX_RATING, Queue, Repeat};
-use player_protocol::{Command, Media, Playback, Snapshot};
+use player_protocol::{Command, Media, Playback, Snapshot, TrackNavigation};
 
 use crate::{
   engine::{Engine, Event},
@@ -87,6 +87,10 @@ impl Player {
       equalizer: self.queue.equalizer,
       repeat: self.queue.repeat,
       shuffle: self.queue.shuffle,
+      track_navigation: Some(TrackNavigation {
+        next: self.queue.can_next(),
+        previous: self.queue.can_previous(),
+      }),
       playlists: self
         .queue
         .playlists
@@ -116,14 +120,13 @@ impl Player {
       Command::Toggle => self.resume()?,
       Command::Stop => self.stop()?,
       Command::Next => {
-        if let Some(index) = self.queue.next_index(false) {
-          self.open(index, false, 0.0)?;
-        }
+        self.navigate(1, false)?;
       }
       Command::Previous => {
-        if let Some(index) = self.queue.previous_index() {
-          self.open(index, false, 0.0)?;
-        }
+        self.navigate(-1, false)?;
+      }
+      Command::Skip { offset } => {
+        self.navigate(offset, false)?;
       }
       Command::Seek { seconds } => self.seek(seconds)?,
       Command::SeekRelative { seconds } => self.seek(self.queue.position + seconds)?,
@@ -356,6 +359,13 @@ impl Player {
   }
 
   fn open(&mut self, index: usize, paused: bool, position: f64) -> Result<()> {
+    self.load_track(index, paused, position)?;
+    self.queue.select(index);
+    self.queue.position = position;
+    Ok(())
+  }
+
+  fn load_track(&mut self, index: usize, paused: bool, position: f64) -> Result<()> {
     let path = self
       .queue
       .tracks
@@ -368,8 +378,6 @@ impl Player {
       .engine
       .property(c"pause", if paused { "yes" } else { "no" })?;
     self.engine_entry = Some(self.engine.open(path_text)?);
-    self.queue.select(index);
-    self.queue.position = position;
     self.playback = if paused {
       Playback::Paused
     } else {
@@ -383,6 +391,16 @@ impl Player {
     self.error = None;
     self.analyzer.request(self.track_serial, path);
     Ok(())
+  }
+
+  fn navigate(&mut self, offset: i16, finished: bool) -> Result<bool> {
+    let mut queue = self.queue.clone();
+    let Some(index) = queue.navigate(offset, finished) else {
+      return Ok(false);
+    };
+    self.load_track(index, false, 0.0)?;
+    self.queue = queue;
+    Ok(true)
   }
 
   fn file_loaded(&mut self) -> Result<()> {
@@ -453,9 +471,7 @@ impl Player {
     self.pending_seek = None;
     self.engine_entry = None;
     self.load_started = false;
-    if let Some(index) = self.queue.next_index(true) {
-      self.open(index, false, 0.0)?;
-    } else if self.queue.repeat == Repeat::Off {
+    if !self.navigate(1, true)? && self.queue.repeat == Repeat::Off {
       self.duration = None;
     }
     self.save()

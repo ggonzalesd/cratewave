@@ -75,6 +75,7 @@ enum Action {
     mode: LoopMode,
   },
   Shuffle {
+    #[arg(action = clap::ArgAction::Set)]
     enabled: bool,
   },
   #[command(subcommand)]
