@@ -1,21 +1,24 @@
 use std::{
-  collections::HashSet,
+  collections::{BTreeMap, HashSet},
   fs, io,
   path::{Path, PathBuf},
   time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use player_core::{MAX_RATING, Queue, Repeat};
+use player_core::{Effects, Equalizer, Filter, MAX_RATING, Queue, Repeat};
 use player_protocol::{
   Command, EnqueueStats, Media, Playback, Response, Snapshot, TrackNavigation,
 };
 
 use crate::{
   engine::{Engine, Event},
-  media::Analyzer,
+  library::Library,
+  media::{Analyzer, diagnose},
   paths::{executable_id, local_files, write_atomic},
 };
+
+const SKIP_NOTICE: Duration = Duration::from_secs(12);
 
 pub struct Player {
   queue: Queue,
@@ -30,6 +33,12 @@ pub struct Player {
   engine_entry: Option<i64>,
   load_started: bool,
   error: Option<String>,
+  error_expires: Option<Instant>,
+  library: Option<Library>,
+  broken: BTreeMap<PathBuf, String>,
+  /// Unplayable tracks found since audio last played.
+  failures: usize,
+  direction: i16,
   saved_at: Instant,
   executable: Option<[u64; 2]>,
 }
@@ -47,7 +56,11 @@ impl Player {
       Err(error) => return Err(error.into()),
     };
     queue.normalize();
+    let library = Library::start(&cache);
     let mut player = Self::with_queue(queue, Some(storage), cache, engine)?;
+    player.library = Some(library);
+    player.sync_library();
+    // Keep the saved place if the file is missing, since its drive may be mounted later.
     if let Some(index) = player.queue.current
       && let Err(error) = player.open(index, true, player.queue.position)
     {
@@ -71,11 +84,7 @@ impl Player {
     mut engine: Engine,
   ) -> Result<Self> {
     engine.property(c"volume", &queue.volume.to_string())?;
-    if let Some(gains) = queue.equalizer {
-      engine.set_equalizer(gains)?;
-    } else {
-      engine.set_filter(queue.filter)?;
-    }
+    engine.set_sound(queue.filter, queue.equalizer, queue.effects)?;
     Ok(Self {
       queue,
       engine,
@@ -89,6 +98,11 @@ impl Player {
       engine_entry: None,
       load_started: false,
       error: None,
+      error_expires: None,
+      library: None,
+      broken: BTreeMap::new(),
+      failures: 0,
+      direction: 1,
       saved_at: Instant::now(),
       executable: executable_id(),
     })
@@ -105,6 +119,7 @@ impl Player {
       volume: self.queue.volume,
       filter: self.queue.filter,
       equalizer: self.queue.equalizer,
+      effects: self.queue.effects,
       repeat: self.queue.repeat,
       shuffle: self.queue.shuffle,
       track_navigation: Some(TrackNavigation {
@@ -124,11 +139,61 @@ impl Player {
       server_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
       server_revision: option_env!("CRATEWAVE_BUILD_REVISION").map(str::to_owned),
       server_pid: Some(std::process::id()),
+      library: self.library.as_ref().map(Library::status),
+      broken: self.broken.clone(),
       error: self.error.clone(),
     }
   }
 
+  pub fn library_page(&self, after: Option<PathBuf>) -> Response {
+    let (tracks, more) = self
+      .library
+      .as_ref()
+      .map_or_else(Default::default, |library| library.page(after));
+    Response::Library { tracks, more }
+  }
+
+  fn set_sound(
+    &mut self,
+    filter: Filter,
+    equalizer: Option<Equalizer>,
+    effects: Effects,
+  ) -> Result<()> {
+    self.engine.set_sound(filter, equalizer, effects)?;
+    self.queue.filter = filter;
+    self.queue.equalizer = equalizer;
+    self.queue.effects = effects;
+    Ok(())
+  }
+
+  fn sync_library(&self) {
+    if let Some(library) = &self.library {
+      library.sync(
+        self
+          .queue
+          .tracks
+          .iter()
+          .chain(self.queue.playlists.values().flatten())
+          .cloned()
+          .collect(),
+      );
+    }
+  }
+
   pub fn handle(&mut self, command: Command) -> Result<Response> {
+    if matches!(
+      command,
+      Command::Play
+        | Command::Next
+        | Command::Previous
+        | Command::Skip { .. }
+        | Command::Select { .. }
+        | Command::Enqueue { .. }
+        | Command::Load { .. }
+    ) {
+      self.failures = 0;
+      self.direction = 1;
+    }
     match command {
       Command::Play => self.resume()?,
       Command::Pause => {
@@ -140,13 +205,13 @@ impl Player {
       Command::Toggle => self.resume()?,
       Command::Stop => self.stop()?,
       Command::Next => {
-        self.navigate(1, false)?;
+        self.navigate(1, false, false)?;
       }
       Command::Previous => {
-        self.navigate(-1, false)?;
+        self.navigate(-1, false, false)?;
       }
       Command::Skip { offset } => {
-        self.navigate(offset, false)?;
+        self.navigate(offset, false, false)?;
       }
       Command::Seek { seconds } => self.seek(seconds)?,
       Command::SeekRelative { seconds } => self.seek(self.queue.position + seconds)?,
@@ -194,9 +259,7 @@ impl Player {
         self.duration = None;
         if !self.queue.tracks.is_empty() {
           let replacement = index.min(self.queue.tracks.len() - 1);
-          if let Err(error) = self.open(replacement, !was_playing, 0.0) {
-            self.error = Some(error.to_string());
-          }
+          self.open_or_skip(replacement, !was_playing, 0.0)?;
         }
       }
       Command::Move { from, to } => {
@@ -216,14 +279,13 @@ impl Player {
         self.queue.volume = value;
       }
       Command::Filter { preset } => {
-        self.engine.set_filter(preset)?;
-        self.queue.filter = preset;
-        self.queue.equalizer = None;
+        self.set_sound(preset, None, self.queue.effects)?;
       }
       Command::Equalizer { gains } => {
-        self.engine.set_equalizer(gains)?;
-        self.queue.filter = player_core::Filter::Off;
-        self.queue.equalizer = Some(gains);
+        self.set_sound(Filter::Off, Some(gains), self.queue.effects)?;
+      }
+      Command::Effects { effects } => {
+        self.set_sound(self.queue.filter, self.queue.equalizer, effects)?;
       }
       Command::Repeat { mode } => self.queue.repeat = mode,
       Command::Shuffle { enabled } => self.queue.set_shuffle(enabled),
@@ -251,7 +313,7 @@ impl Player {
         self.queue.active_playlist = Some(name);
         self.media = Media::default();
         if !self.queue.tracks.is_empty() {
-          self.open(0, true, 0.0)?;
+          self.open_or_skip(0, true, 0.0)?;
         }
       }
       Command::CopyToPlaylist { path, name } => {
@@ -309,7 +371,7 @@ impl Player {
           })
           .map(|()| Response::OK);
       }
-      Command::Status | Command::Subscribe | Command::Shutdown => {
+      Command::Status | Command::Subscribe | Command::Library { .. } | Command::Shutdown => {
         unreachable!("handled by the server")
       }
     }
@@ -330,6 +392,7 @@ impl Player {
     self.write_queue(&queue)?;
     self.queue = queue;
     self.saved_at = Instant::now();
+    self.sync_library();
     Ok(())
   }
 
@@ -354,10 +417,18 @@ impl Player {
       self.queue.active_playlist = previous_active;
       return Err(error);
     }
+    self.sync_library();
     Ok(())
   }
 
   pub fn tick(&mut self) -> Result<()> {
+    if self
+      .error_expires
+      .is_some_and(|expires| Instant::now() >= expires)
+    {
+      self.error = None;
+      self.error_expires = None;
+    }
     while let Some(event) = self.engine.poll() {
       let result = match event {
         Event::Start(entry) => {
@@ -369,6 +440,9 @@ impl Player {
           if self.pending_seek.is_none() && self.playback != Playback::Stopped =>
         {
           self.queue.position = value;
+          if value > 0.0 && self.playback == Playback::Playing {
+            self.failures = 0;
+          }
           Ok(())
         }
         Event::Duration(value) if self.load_started && value.is_finite() && value > 0.0 => {
@@ -376,9 +450,18 @@ impl Player {
           Ok(())
         }
         Event::Finished(entry) if Some(entry) == self.engine_entry => self.finish(),
-        Event::Failed(entry, error) if Some(entry) == self.engine_entry => {
+        Event::Failed(entry, failure) if Some(entry) == self.engine_entry => {
+          let paused = self.playback == Playback::Paused;
           self.stop()?;
-          self.error = Some(format!("libmpv: {error}"));
+          if failure.file
+            && let Some(index) = self.queue.current
+          {
+            let reason = diagnose(&self.queue.tracks[index], &failure.message);
+            self.skip_broken(index, reason, paused)?;
+          } else {
+            self.error = Some(format!("libmpv: {}", failure.message));
+            self.error_expires = None;
+          }
           self.save()
         }
         Event::Shutdown => bail!("libmpv shut down unexpectedly"),
@@ -386,6 +469,7 @@ impl Player {
       };
       if let Err(error) = result {
         self.error = Some(error.to_string());
+        self.error_expires = None;
       }
     }
     for (serial, media) in self.analyzer.results.try_iter() {
@@ -426,7 +510,12 @@ impl Player {
       .get(index)
       .context("queue entry does not exist")?
       .clone();
-    ensure!(path.is_file(), "file is missing: {}", path.display());
+    if !path.is_file() {
+      let reason = diagnose(&path, "it is not a file");
+      let message = broken_message(&path, &reason);
+      self.broken.insert(path, reason);
+      bail!("{message}");
+    }
     let path_text = path.to_str().context("path is not UTF-8")?;
     self
       .engine
@@ -443,21 +532,103 @@ impl Player {
     self.pending_seek = Some(position);
     self.load_started = false;
     self.error = None;
+    self.error_expires = None;
     self.analyzer.request(self.track_serial, path);
     Ok(())
   }
 
-  fn navigate(&mut self, offset: i16, finished: bool) -> Result<bool> {
+  /// Moves through the queue, stepping over files that cannot be opened.
+  fn navigate(&mut self, offset: i16, finished: bool, paused: bool) -> Result<bool> {
     let mut queue = self.queue.clone();
-    let Some(index) = queue.navigate(offset, finished) else {
-      return Ok(false);
+    let (mut offset, mut finished) = (offset, finished);
+    self.direction = if offset < 0 { -1 } else { 1 };
+    while self.failures <= queue.tracks.len() {
+      let Some(index) = queue.navigate(offset, finished) else {
+        if self.direction < 0 && self.playback == Playback::Stopped {
+          // Every earlier track is broken. Return to the ones that were playing.
+          self.direction = 1;
+          offset = 1;
+          continue;
+        }
+        break;
+      };
+      let notice = self.error.take().filter(|_| self.failures > 0);
+      match self.load_track(index, paused, 0.0) {
+        Ok(()) => {
+          self.queue = queue;
+          if notice.is_some() {
+            self.error = notice;
+            self.error_expires = Some(Instant::now() + SKIP_NOTICE);
+          }
+          return Ok(true);
+        }
+        Err(error) => {
+          let path = &queue.tracks[index];
+          let Some(reason) = self.broken.get(path).cloned() else {
+            return Err(error);
+          };
+          self.report_broken(path, &reason);
+        }
+      }
+      offset = self.direction;
+      finished = false;
+    }
+    Ok(false)
+  }
+
+  /// Opens a track, or the closest playable one after it.
+  fn open_or_skip(&mut self, index: usize, paused: bool, position: f64) -> Result<()> {
+    let Err(error) = self.open(index, paused, position) else {
+      return Ok(());
     };
-    self.load_track(index, false, 0.0)?;
-    self.queue = queue;
-    Ok(true)
+    let Some(reason) = self.broken.get(&self.queue.tracks[index]).cloned() else {
+      self.error = Some(error.to_string());
+      self.error_expires = None;
+      return Ok(());
+    };
+    self.queue.select(index);
+    self.direction = 1;
+    self.skip_broken(index, reason, paused)?;
+    if self.playback == Playback::Stopped {
+      self.queue.position = position;
+    }
+    Ok(())
+  }
+
+  /// Records why a track failed and moves on in the direction the user was going.
+  fn skip_broken(&mut self, index: usize, reason: String, paused: bool) -> Result<()> {
+    let path = self.queue.tracks[index].clone();
+    self.report_broken(&path, &reason);
+    self.broken.insert(path, reason);
+    if !self.navigate(self.direction, false, paused)? {
+      // Nothing is playing, so this message stays until the next track opens.
+      self.error_expires = None;
+    }
+    Ok(())
+  }
+
+  fn report_broken(&mut self, path: &Path, reason: &str) {
+    self.failures += 1;
+    let message = broken_message(path, reason);
+    if self.storage.is_some() {
+      eprintln!("skipped {}: {reason}", path.display());
+    }
+    self.error = Some(match self.failures {
+      1 if self.storage.is_none() => message,
+      1 => format!("Skipped {message}"),
+      count => format!("Skipped {count} files · {message}"),
+    });
+    self.error_expires = Some(Instant::now() + SKIP_NOTICE);
   }
 
   fn file_loaded(&mut self) -> Result<()> {
+    if let Some(path) = self
+      .queue
+      .current
+      .and_then(|index| self.queue.tracks.get(index))
+    {
+      self.broken.remove(path);
+    }
     if let Some(position) = self.pending_seek.take()
       && position > 0.0
     {
@@ -481,7 +652,7 @@ impl Player {
   fn resume(&mut self) -> Result<()> {
     if self.playback == Playback::Stopped {
       if !self.queue.tracks.is_empty() {
-        self.open(self.queue.current.unwrap_or(0), false, self.queue.position)?;
+        self.open_or_skip(self.queue.current.unwrap_or(0), false, self.queue.position)?;
       }
     } else {
       self.pause(false)?;
@@ -525,7 +696,8 @@ impl Player {
     self.pending_seek = None;
     self.engine_entry = None;
     self.load_started = false;
-    if !self.navigate(1, true)? && self.queue.repeat == Repeat::Off {
+    self.direction = 1;
+    if !self.navigate(1, true, false)? && self.queue.repeat == Repeat::Off {
       self.duration = None;
     }
     self.save()
@@ -540,6 +712,11 @@ pub fn title(media: &Media, path: &Path) -> String {
       .unwrap_or("Unknown track")
       .to_owned()
   })
+}
+
+fn broken_message(path: &Path, reason: &str) -> String {
+  let name = path.file_name().unwrap_or(path.as_os_str());
+  format!("{}: {reason}", name.to_string_lossy())
 }
 
 fn new_paths(existing: &[PathBuf], incoming: &[PathBuf]) -> Vec<PathBuf> {

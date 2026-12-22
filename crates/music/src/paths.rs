@@ -1,5 +1,7 @@
 use std::{
-  env, fs, io,
+  collections::HashSet,
+  env, fs,
+  io::{self, Read},
   os::unix::fs::{DirBuilderExt, MetadataExt},
   path::{Path, PathBuf},
 };
@@ -103,51 +105,53 @@ pub fn media_files(paths: Vec<PathBuf>, base: &Path) -> Result<Vec<PathBuf>> {
   local_files(files)
 }
 
+const MEDIA_EXTENSIONS: [&str; 48] = [
+  "3gp", "aac", "ac3", "aif", "aifc", "aiff", "alac", "amr", "ape", "au", "avi", "caf", "dff",
+  "dsf", "dts", "eac3", "flac", "flv", "m2ts", "m4a", "m4b", "m4v", "mka", "mkv", "mov", "mp1",
+  "mp2", "mp3", "mp4", "mpc", "mpeg", "mpg", "mts", "oga", "ogg", "ogv", "opus", "snd", "spx",
+  "tak", "ts", "tta", "w64", "wav", "webm", "wma", "wmv", "wv",
+];
+
+fn is_media(path: &Path) -> bool {
+  let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+    return false;
+  };
+  let extension = extension.to_ascii_lowercase();
+  // TypeScript shares this extension. MPEG-TS packets always start with 0x47.
+  if extension == "ts" {
+    let mut sync = [0];
+    return fs::File::open(path)
+      .and_then(|mut file| file.read_exact(&mut sync))
+      .is_ok_and(|()| sync == [0x47]);
+  }
+  MEDIA_EXTENSIONS.contains(&extension.as_str())
+}
+
 fn scan_directory(path: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
   let mut pending = vec![path.to_owned()];
+  let mut visited = HashSet::new();
   while let Some(directory) = pending.pop() {
+    // Symbolic links can point back to a folder that was already scanned.
+    let metadata =
+      fs::metadata(&directory).with_context(|| format!("cannot read {}", directory.display()))?;
+    if !visited.insert((metadata.dev(), metadata.ino())) {
+      continue;
+    }
     for entry in
       fs::read_dir(&directory).with_context(|| format!("cannot read {}", directory.display()))?
     {
       let entry = entry?;
-      let kind = entry.file_type()?;
       let path = entry.path();
+      let mut kind = entry.file_type()?;
+      if kind.is_symlink() {
+        let Ok(target) = fs::metadata(&path) else {
+          continue;
+        };
+        kind = target.file_type();
+      }
       if kind.is_dir() {
         pending.push(path);
-      } else if kind.is_file()
-        && path
-          .extension()
-          .and_then(|ext| ext.to_str())
-          .is_some_and(|ext| {
-            matches!(
-              ext.to_ascii_lowercase().as_str(),
-              "aac"
-                | "ac3"
-                | "aif"
-                | "aiff"
-                | "alac"
-                | "ape"
-                | "avi"
-                | "flac"
-                | "m4a"
-                | "m4b"
-                | "mka"
-                | "mkv"
-                | "mov"
-                | "mp3"
-                | "mp4"
-                | "mpeg"
-                | "mpg"
-                | "oga"
-                | "ogg"
-                | "opus"
-                | "wav"
-                | "webm"
-                | "wma"
-                | "wv"
-            )
-          })
-      {
+      } else if kind.is_file() && is_media(&path) {
         files.push(path);
       }
     }
