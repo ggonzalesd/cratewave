@@ -34,10 +34,27 @@ pub enum Event {
   Start(i64),
   Loaded,
   Finished(i64),
-  Failed(i64, String),
+  Failed(i64, Failure),
   Position(f64),
   Duration(f64),
   Shutdown,
+}
+
+pub struct Failure {
+  pub message: String,
+  /// Another file could still play. False for problems such as a missing audio device.
+  pub file: bool,
+}
+
+impl Failure {
+  fn new(error: c_int) -> Self {
+    // MPV_ERROR_LOADING_FAILED, NOTHING_TO_PLAY, UNKNOWN_FORMAT and UNSUPPORTED.
+    let file = matches!(error, -13 | -16 | -17 | -18);
+    Self {
+      message: error_message(error),
+      file,
+    }
+  }
 }
 
 pub struct Engine(NonNull<c_void>);
@@ -121,7 +138,7 @@ impl Engine {
         1 => return Some(Event::Start(entry)),
         2 => return Some(Event::Loaded),
         3 => return Some(Event::Finished(entry)),
-        4 => return Some(Event::Failed(entry, error_message(error))),
+        4 => return Some(Event::Failed(entry, Failure::new(error))),
         5 => return Some(Event::Position(value)),
         6 => return Some(Event::Duration(value)),
         7 => return Some(Event::Shutdown),

@@ -307,6 +307,7 @@ fn serve_client(
         state: Box::new(player.snapshot()),
       },
       Command::Subscribe => return subscriptions.add(stream),
+      Command::Library { after } => player.library_page(after),
       Command::Shutdown => match player.save() {
         Ok(()) => {
           stopping.store(true, Ordering::Relaxed);

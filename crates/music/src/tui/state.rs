@@ -7,7 +7,10 @@ use ratatui::widgets::ListState;
 
 use crate::media::FileInfo;
 
-use super::spectrum::{Spectrum, SpectrumMode};
+use super::{
+  catalog::{Catalog, Row},
+  spectrum::{Spectrum, SpectrumMode},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Input {
@@ -81,7 +84,7 @@ impl PlaylistDialog {
 
 pub(super) struct InfoDialog {
   pub(super) path: PathBuf,
-  pub(super) info: Option<FileInfo>,
+  pub(super) info: Option<Box<FileInfo>>,
   pub(super) scroll: u16,
 }
 
@@ -145,11 +148,30 @@ impl Action {
   }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Tab {
+  #[default]
+  Queue,
+  Library,
+  Playlists,
+}
+
+impl Tab {
+  fn next(self) -> Self {
+    match self {
+      Self::Queue => Self::Library,
+      Self::Library => Self::Playlists,
+      Self::Playlists => Self::Queue,
+    }
+  }
+}
+
 #[derive(Default)]
 pub(super) struct View {
   pub(super) direct: bool,
   pub(super) list: ListState,
-  pub(super) playlists: bool,
+  pub(super) tab: Tab,
+  pub(super) catalog: Catalog,
   pub(super) prompt: Option<Prompt>,
   pub(super) query: String,
   pub(super) notice: Option<String>,
@@ -180,8 +202,23 @@ impl View {
       || self.info_dialog.is_some()
   }
 
+  /// Whether Esc has nothing left to close.
+  pub(super) fn at_root(&self) -> bool {
+    self.spectrum.is_none()
+      && match self.tab {
+        Tab::Queue => self.query.is_empty(),
+        Tab::Library => self.catalog.at_root(),
+        Tab::Playlists => true,
+      }
+  }
+
+  pub(super) fn accept_library(&mut self, state: &Snapshot) {
+    self.catalog.rebuild(&state.tracks);
+    self.select(self.list.selected().unwrap_or_default(), state);
+  }
+
   pub(super) fn open_playlist(&mut self, state: Option<&Snapshot>) {
-    self.playlists = false;
+    self.tab = Tab::Queue;
     self.query.clear();
     self.list = ListState::default();
     self.notice = None;
@@ -192,6 +229,9 @@ impl View {
 
   pub(super) fn accept(&mut self, state: &Snapshot) {
     self.received_at = Some(Instant::now());
+    if !self.catalog.matches(&state.tracks) {
+      self.catalog.rebuild(&state.tracks);
+    }
     self.select(self.list.selected().unwrap_or_default(), state);
   }
 
@@ -204,12 +244,11 @@ impl View {
   }
 
   pub(super) fn select(&mut self, index: usize, state: &Snapshot) {
-    let len = if self.playlists {
-      state.playlists.len()
-    } else if self.search_text().is_empty() {
-      state.tracks.len()
-    } else {
-      self.visible(state).len()
+    let len = match self.tab {
+      Tab::Playlists => state.playlists.len(),
+      Tab::Library => self.catalog.rows().len(),
+      Tab::Queue if self.search_text().is_empty() => state.tracks.len(),
+      Tab::Queue => self.visible(state).len(),
     };
     self
       .list
@@ -238,20 +277,7 @@ impl View {
     if query.is_empty() {
       return (0..state.tracks.len()).collect();
     }
-    state
-      .tracks
-      .iter()
-      .enumerate()
-      .filter_map(|(index, path)| {
-        let path_matches = path.to_string_lossy().to_lowercase().contains(&query);
-        let media_matches = state.current == Some(index)
-          && [&state.media.title, &state.media.artist, &state.media.album]
-            .into_iter()
-            .flatten()
-            .any(|tag| tag.to_lowercase().contains(&query));
-        (path_matches || media_matches).then_some(index)
-      })
-      .collect()
+    self.catalog.search(&query)
   }
 
   pub(super) fn key(&mut self, key: KeyEvent, state: Option<&Snapshot>) -> Option<Action> {
@@ -357,11 +383,17 @@ impl View {
       return Some(Action::Command(Command::Save { name }));
     }
     let input = match key.code {
-      KeyCode::Char('a') if !self.direct && !self.playlists && self.spectrum.is_none() => {
+      KeyCode::Char('a')
+        if !self.direct && self.tab != Tab::Playlists && self.spectrum.is_none() =>
+      {
         Some(Input::Add)
       }
       KeyCode::Char('s' | 'S') if !self.direct && self.spectrum.is_none() => Some(Input::Save),
-      KeyCode::Char('/') if !self.direct && !self.playlists && self.spectrum.is_none() => {
+      KeyCode::Char('/')
+        if !self.direct && self.tab != Tab::Playlists && self.spectrum.is_none() =>
+      {
+        // Search covers every artist and album, so it always shows the queue.
+        self.tab = Tab::Queue;
         Some(Input::Search)
       }
       KeyCode::Char('?') => {
@@ -420,26 +452,48 @@ impl View {
       return None;
     }
     let cursor = self.list.selected().unwrap_or_default();
-    let visible = self.visible(state);
-    let index = visible.get(cursor).copied();
-    let playlist = state.playlists.keys().nth(cursor).cloned();
-    let len = if self.playlists {
-      state.playlists.len()
-    } else {
-      visible.len()
+    let playlists = self.tab == Tab::Playlists;
+    let (index, len) = match self.tab {
+      Tab::Queue => {
+        let visible = self.visible(state);
+        (visible.get(cursor).copied(), visible.len())
+      }
+      Tab::Library => (
+        match self.catalog.rows().get(cursor) {
+          Some(Row::Track(index)) => Some(*index),
+          _ => None,
+        },
+        self.catalog.rows().len(),
+      ),
+      Tab::Playlists => (None, state.playlists.len()),
     };
-    if key.code == KeyCode::Char('i') && !self.playlists {
+    let playlist = state.playlists.keys().nth(cursor).cloned();
+    if key.code == KeyCode::Char('i') && !playlists {
       let path = state.tracks.get(index?)?.clone();
       return self.inspect(path);
     }
     match key.code {
-      KeyCode::Esc if !self.query.is_empty() && !self.playlists => {
+      KeyCode::Esc | KeyCode::Backspace if self.tab == Tab::Library => {
+        if let Some(row) = self.catalog.leave() {
+          self.list = ListState::default();
+          self.select(row, state);
+        }
+        None
+      }
+      KeyCode::Enter if self.tab == Tab::Library && index.is_none() => {
+        if self.catalog.enter(cursor) {
+          self.list = ListState::default();
+          self.select(0, state);
+        }
+        None
+      }
+      KeyCode::Esc if !self.query.is_empty() && self.tab == Tab::Queue => {
         self.query.clear();
         self.select(0, state);
         None
       }
       KeyCode::Tab => {
-        self.playlists = !self.playlists;
+        self.tab = self.tab.next();
         self.list = ListState::default();
         self.select(0, state);
         None
@@ -452,14 +506,14 @@ impl View {
         self.select(cursor.saturating_add(1), state);
         None
       }
-      KeyCode::Enter if self.playlists => playlist.map(|name| Command::Load { name }),
+      KeyCode::Enter if playlists => playlist.map(|name| Command::Load { name }),
       KeyCode::Enter => index.map(|index| Command::Select { index }),
-      KeyCode::Char('d') if self.playlists => {
+      KeyCode::Char('d') if playlists => {
         self.playlist_dialog = playlist.map(|name| PlaylistDialog::Delete { name });
         None
       }
-      KeyCode::Char('d') => index.map(|index| Command::Remove { index }),
-      KeyCode::Char('c') if !self.playlists => {
+      KeyCode::Char('d') if self.tab == Tab::Queue => index.map(|index| Command::Remove { index }),
+      KeyCode::Char('c') if !playlists => {
         if let Some(index) = index {
           let destinations: Vec<_> = state
             .playlists
@@ -479,7 +533,7 @@ impl View {
         }
         None
       }
-      KeyCode::Char(digit) if !self.playlists && digit.is_ascii_digit() => {
+      KeyCode::Char(digit) if !playlists && digit.is_ascii_digit() => {
         let rating = digit as u8 - b'0';
         index
           .filter(|_| rating <= MAX_RATING)
@@ -488,7 +542,7 @@ impl View {
             rating: (rating > 0).then_some(rating),
           })
       }
-      KeyCode::Char('K' | 'J') if !self.playlists && self.query.is_empty() => {
+      KeyCode::Char('K' | 'J') if self.tab == Tab::Queue && self.query.is_empty() => {
         let target = if key.code == KeyCode::Char('K') {
           cursor.checked_sub(1)
         } else {

@@ -24,24 +24,69 @@ pub enum Command {
   Stop,
   Next,
   Previous,
-  Skip { offset: i16 },
-  Seek { seconds: f64 },
-  SeekRelative { seconds: f64 },
-  Enqueue { paths: Vec<PathBuf>, play: bool },
-  Select { index: usize },
-  Remove { index: usize },
-  Move { from: usize, to: usize },
-  Volume { value: f64 },
-  Filter { preset: Filter },
-  Equalizer { gains: Equalizer },
-  Repeat { mode: Repeat },
-  Shuffle { enabled: bool },
-  Save { name: String },
-  ImportPlaylist { name: String, paths: Vec<PathBuf> },
-  Load { name: String },
-  CopyToPlaylist { path: PathBuf, name: String },
-  SetRating { path: PathBuf, rating: Option<u8> },
-  Delete { name: String },
+  Skip {
+    offset: i16,
+  },
+  Seek {
+    seconds: f64,
+  },
+  SeekRelative {
+    seconds: f64,
+  },
+  Enqueue {
+    paths: Vec<PathBuf>,
+    play: bool,
+  },
+  Select {
+    index: usize,
+  },
+  Remove {
+    index: usize,
+  },
+  Move {
+    from: usize,
+    to: usize,
+  },
+  Volume {
+    value: f64,
+  },
+  Filter {
+    preset: Filter,
+  },
+  Equalizer {
+    gains: Equalizer,
+  },
+  Repeat {
+    mode: Repeat,
+  },
+  Shuffle {
+    enabled: bool,
+  },
+  Save {
+    name: String,
+  },
+  ImportPlaylist {
+    name: String,
+    paths: Vec<PathBuf>,
+  },
+  Load {
+    name: String,
+  },
+  CopyToPlaylist {
+    path: PathBuf,
+    name: String,
+  },
+  SetRating {
+    path: PathBuf,
+    rating: Option<u8>,
+  },
+  Delete {
+    name: String,
+  },
+  /// Lists indexed tracks in path order, starting after the given path.
+  Library {
+    after: Option<PathBuf>,
+  },
   Shutdown,
 }
 
@@ -61,6 +106,37 @@ pub struct Media {
   pub album: Option<String>,
   pub cover: Option<PathBuf>,
   pub waveform: Vec<[i16; 2]>,
+}
+
+/// Tags of a track in the queue or in a playlist.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Track {
+  pub path: PathBuf,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub title: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub artist: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub album: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub album_artist: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub disc: Option<u32>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub track: Option<u32>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub date: Option<String>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub duration: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryStatus {
+  /// Changes whenever a client should request the library again.
+  pub revision: u64,
+  /// Tracks whose tags have not been read yet.
+  pub pending: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +175,11 @@ pub struct Snapshot {
   #[serde(default)]
   pub server_pid: Option<u32>,
   pub media: Media,
+  #[serde(default)]
+  pub library: Option<LibraryStatus>,
+  /// Tracks that failed to play in this session, with the reason.
+  #[serde(default)]
+  pub broken: BTreeMap<PathBuf, String>,
   pub error: Option<String>,
 }
 
@@ -117,6 +198,10 @@ pub enum Response {
   Ok {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     enqueue: Option<EnqueueStats>,
+  },
+  Library {
+    tracks: Vec<Track>,
+    more: bool,
   },
   Error {
     message: String,

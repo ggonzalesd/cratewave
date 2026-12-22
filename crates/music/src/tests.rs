@@ -88,7 +88,7 @@ fn libmpv_decodes_audio_and_applies_presets() -> Result<()> {
     match engine.poll() {
       Some(Event::Loaded) => loaded = true,
       Some(Event::Duration(value)) => duration = Some(value),
-      Some(Event::Failed(_, error)) => anyhow::bail!("{error}"),
+      Some(Event::Failed(_, error)) => anyhow::bail!("{}", error.message),
       None => thread::sleep(Duration::from_millis(10)),
       _ => {}
     }
@@ -374,7 +374,7 @@ fn mp3_opus_and_avi_play_through_the_native_backend() -> Result<()> {
     loop {
       match engine.poll() {
         Some(Event::Loaded) => break,
-        Some(Event::Failed(_, error)) => anyhow::bail!("{extension}: {error}"),
+        Some(Event::Failed(_, error)) => anyhow::bail!("{extension}: {}", error.message),
         None => thread::sleep(Duration::from_millis(10)),
         _ => {}
       }
@@ -412,5 +412,220 @@ fn enqueue_response_is_compatible_in_both_directions() -> Result<()> {
     serde_json::from_str::<Response>(r#"{"type":"ok"}"#)?,
     Response::Ok { enqueue: None }
   ));
+  Ok(())
+}
+
+fn start_player(directory: &Path) -> Result<crate::player::Player> {
+  crate::player::Player::with_engine(
+    directory.join("session.json"),
+    directory.join("cache"),
+    Engine::with_audio_output(Some(c"null"))?,
+  )
+}
+
+fn wait_until(
+  player: &mut crate::player::Player,
+  matches: impl Fn(&player_protocol::Snapshot) -> bool,
+) -> Result<player_protocol::Snapshot> {
+  let started = Instant::now();
+  loop {
+    player.tick()?;
+    let state = player.snapshot();
+    if matches(&state) {
+      return Ok(state);
+    }
+    ensure!(
+      started.elapsed() < Duration::from_secs(6),
+      "unexpected playback state: {state:?}"
+    );
+    thread::sleep(Duration::from_millis(10));
+  }
+}
+
+#[test]
+fn broken_tracks_are_skipped_with_a_reason() -> Result<()> {
+  use player_protocol::{Command, Playback};
+
+  let directory = tempfile::tempdir()?;
+  fs::create_dir(directory.path().join("cache"))?;
+  let names = [
+    "first.wav",
+    "missing.wav",
+    "damaged.wav",
+    "empty.wav",
+    "last.wav",
+  ];
+  let paths = names.map(|name| directory.path().join(name));
+  for path in &paths {
+    test_wave(path)?;
+  }
+  fs::write(&paths[2], [0x5A; 5000])?;
+  fs::write(&paths[3], [])?;
+  let mut player = start_player(directory.path())?;
+  player.handle(Command::Enqueue {
+    paths: paths.to_vec(),
+    play: true,
+  })?;
+  fs::remove_file(&paths[1])?;
+
+  // The first track ends by itself and playback reaches the last one.
+  let state = wait_until(&mut player, |state| {
+    state.current == Some(4) && state.duration.is_some()
+  })?;
+  assert_eq!(state.playback, Playback::Playing);
+  assert_eq!(state.broken.len(), 3);
+  assert!(state.broken[&paths[1]].contains("moved or deleted"));
+  assert!(state.broken[&paths[2]].contains("damaged"));
+  assert!(state.broken[&paths[3]].contains("empty"));
+  assert!(
+    state
+      .error
+      .is_some_and(|error| error.contains("3 files") && error.contains("empty.wav"))
+  );
+
+  // Going back passes over the same files.
+  player.handle(Command::Previous)?;
+  wait_until(&mut player, |state| {
+    state.current == Some(0) && state.duration.is_some()
+  })?;
+
+  // A repaired file loses its mark once it plays.
+  test_wave(&paths[2])?;
+  player.handle(Command::Select { index: 2 })?;
+  wait_until(&mut player, |state| !state.broken.contains_key(&paths[2]))?;
+  Ok(())
+}
+
+#[test]
+fn a_queue_of_broken_tracks_stops_even_when_repeating() -> Result<()> {
+  use player_core::Repeat;
+  use player_protocol::{Command, Playback};
+
+  let directory = tempfile::tempdir()?;
+  fs::create_dir(directory.path().join("cache"))?;
+  let paths = ["a.wav", "b.wav", "c.wav"].map(|name| directory.path().join(name));
+  for path in &paths {
+    fs::write(path, [0x5A; 5000])?;
+  }
+  let mut player = start_player(directory.path())?;
+  for mode in [Repeat::Queue, Repeat::Track] {
+    player.handle(Command::Repeat { mode })?;
+    player.handle(Command::Enqueue {
+      paths: paths.to_vec(),
+      play: true,
+    })?;
+    let state = wait_until(&mut player, |state| state.playback == Playback::Stopped)?;
+    assert!(state.error.is_some());
+    assert_eq!(state.broken.len(), 3);
+  }
+  Ok(())
+}
+
+#[test]
+fn folders_include_uncommon_formats_links_and_any_cover_name() -> Result<()> {
+  use std::os::unix::fs::symlink;
+
+  let directory = tempfile::tempdir()?;
+  let music = directory.path().join("music");
+  let outside = directory.path().join("outside");
+  fs::create_dir(&music)?;
+  fs::create_dir(&outside)?;
+  for name in ["a.tta", "b.CAF", "c.dsf", "notes.txt", "linked.wav"] {
+    fs::write(music.join(name), b"x")?;
+  }
+  fs::write(music.join("video.ts"), [0x47, 0])?;
+  fs::write(music.join("source.ts"), b"export {}")?;
+  fs::write(outside.join("d.mp2"), b"x")?;
+  symlink(&outside, music.join("more"))?;
+  symlink(&music, outside.join("loop"))?;
+  symlink("nowhere", music.join("dangling.mp3"))?;
+  let files = crate::paths::media_files(vec![music.clone()], directory.path())?;
+  let names: Vec<_> = files
+    .iter()
+    .filter_map(|path| path.file_name()?.to_str())
+    .collect();
+  assert_eq!(
+    names,
+    ["a.tta", "b.CAF", "c.dsf", "linked.wav", "d.mp2", "video.ts"]
+  );
+
+  let track = music.join("tone.wav");
+  test_wave(&track)?;
+  let cover = music.join("Front.JPEG");
+  image::RgbImage::new(2, 2).save_with_format(&cover, image::ImageFormat::Png)?;
+  let analyzer = Analyzer::start(directory.path().to_path_buf());
+  analyzer.request(1, track);
+  let (_, media) = analyzer.results.recv_timeout(Duration::from_secs(4))?;
+  assert_eq!(media.cover, Some(cover));
+  Ok(())
+}
+
+#[test]
+fn library_reads_tags_once_and_forgets_removed_tracks() -> Result<()> {
+  use player_protocol::{Command, Response, Track};
+
+  let directory = tempfile::tempdir()?;
+  fs::create_dir(directory.path().join("cache"))?;
+  let source = directory.path().join("tone.wav");
+  let tagged = directory.path().join("tagged.flac");
+  test_wave(&source)?;
+  let status = std::process::Command::new("ffmpeg")
+    .args(["-nostdin", "-v", "error", "-i"])
+    .arg(&source)
+    .args(["-metadata", "title=Song", "-metadata", "artist=Someone"])
+    .args(["-metadata", "album=Record", "-metadata", "track=3/9"])
+    .args([
+      "-metadata",
+      "album_artist=Various",
+      "-metadata",
+      "date=2001",
+    ])
+    .arg(&tagged)
+    .status()?;
+  assert!(status.success());
+  let tracks = |player: &crate::player::Player| -> Vec<Track> {
+    match player.library_page(None) {
+      Response::Library { tracks, .. } => tracks,
+      _ => Vec::new(),
+    }
+  };
+  let ready = |count: usize| {
+    move |state: &player_protocol::Snapshot| {
+      state
+        .library
+        .is_some_and(|library| library.revision > 0 && library.pending == 0)
+        && state.tracks.len() == count
+    }
+  };
+
+  let mut player = start_player(directory.path())?;
+  player.handle(Command::Enqueue {
+    paths: vec![source, tagged.clone()],
+    play: false,
+  })?;
+  let started = Instant::now();
+  while tracks(&player).len() != 2 {
+    ensure!(started.elapsed() < Duration::from_secs(4), "tags not read");
+    thread::sleep(Duration::from_millis(10));
+  }
+  wait_until(&mut player, ready(2))?;
+  let track = tracks(&player).remove(0);
+  assert_eq!(track.path, tagged);
+  assert_eq!(track.title.as_deref(), Some("Song"));
+  assert_eq!(track.album_artist.as_deref(), Some("Various"));
+  assert_eq!(
+    (track.track, track.date.as_deref()),
+    (Some(3), Some("2001"))
+  );
+
+  player.handle(Command::Remove { index: 0 })?;
+  let started = Instant::now();
+  while tracks(&player).len() != 1 {
+    ensure!(
+      started.elapsed() < Duration::from_secs(4),
+      "track not forgotten"
+    );
+    thread::sleep(Duration::from_millis(10));
+  }
   Ok(())
 }
