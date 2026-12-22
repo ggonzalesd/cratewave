@@ -116,6 +116,18 @@ etiquetas de la cola y las playlists en segundo plano y las guarda en caché.
 `←/→` para ajustar la ganancia entre −12 y +12 dB, `0` para aplanar la curva y
 `Enter` para aplicar los cambios. `f` selecciona un preset.
 
+`x` abre los efectos de reverberación y eco. La reverberación simula una sala
+(`Room`), un auditorio (`Hall`) o una catedral (`Cathedral`). El eco permite
+ajustar el tiempo entre repeticiones y cuánto conserva cada una. `Enter` aplica
+los cambios sin cerrar la ventana y `0` apaga ambos. Se combinan con el
+ecualizador, se guardan con la sesión y también se controlan desde la terminal:
+
+```sh
+cratewave effects --reverb 30 --space hall
+cratewave effects --echo 25 --delay 350 --feedback 40
+cratewave effects --off
+```
+
 Desde la vista de pistas, `i` muestra el archivo seleccionado, su ruta
 real, tamaño y los metadatos disponibles. `c` copia la pista seleccionada a otra playlist.
 `1`–`5` le asigna estrellas y `0` quita la puntuación. La puntuación se guarda
@@ -166,6 +178,8 @@ recurre a consultas periódicas si se conecta a un servidor anterior.
 Para aplicar un EQ personalizado, envía
 `{"version":1,"command":{"type":"equalizer","gains":[0,0,0,0,0]}}`.
 Las ganancias en dB corresponden a 80, 250, 1000, 4000 y 12000 Hz.
+El comando `effects` recibe `effects` con `reverb`, `space`, `echo`, `delay` y
+`feedback`. Los campos omitidos usan su valor predeterminado.
 `enqueue` incluye el campo opcional `enqueue` en la respuesta `ok`, con
 los conteos `added` y `duplicates`.
 El estado incluye `broken`, con el motivo de cada pista que falló, y `library`,

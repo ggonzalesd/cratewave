@@ -262,6 +262,9 @@ pub(super) fn draw(
   if let Some(editor) = &view.equalizer {
     dialogs::draw_equalizer(frame, area, editor, &palette);
   }
+  if let (Some(editor), Some(state)) = (&view.effects, state) {
+    dialogs::draw_effects(frame, area, editor, state.effects, &palette);
+  }
   if let Some(dialog) = &mut view.info_dialog {
     dialogs::draw_file_info(frame, area, dialog, &palette);
   }
@@ -546,6 +549,15 @@ fn draw_controls(frame: &mut Frame, state: &Snapshot, area: Rect, direct: bool, 
     Span::raw("  "),
     item(palette.icon("\u{f1de} ", ""), format!("EQ {eq}"), eq_active),
   ];
+  let effects = match (state.effects.reverb > 0, state.effects.echo > 0) {
+    (true, true) => Some("Reverb + Echo"),
+    (true, false) => Some("Reverb"),
+    (false, true) => Some("Echo"),
+    (false, false) => None,
+  };
+  if let Some(effects) = effects {
+    audio.extend([Span::raw("  "), item("", effects.to_owned(), true)]);
+  }
   let mut playback_modes = vec![item(
     palette.icon("\u{f01e} ", ""),
     format!("Repeat {repeat}"),

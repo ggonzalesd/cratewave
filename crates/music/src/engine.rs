@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use player_core::{EQ_FREQUENCIES, EQ_MAX_GAIN, Equalizer, Filter};
+use player_core::{EQ_FREQUENCIES, EQ_MAX_GAIN, Effects, Equalizer, Filter, Space};
 
 unsafe extern "C" {
   fn mpv_create() -> *mut c_void;
@@ -147,39 +147,118 @@ impl Engine {
     }
   }
 
-  pub fn set_filter(&mut self, preset: Filter) -> Result<()> {
-    let chain = match preset {
-      Filter::Off => "",
-      Filter::Bass => "lavfi=[bass=g=5:f=100,alimiter=limit=0.95:level=0]",
-      Filter::Voice => {
-        "lavfi=[highpass=f=90,equalizer=f=2500:t=q:w=1:g=4,alimiter=limit=0.95:level=0]"
-      }
-    };
-    self.property(c"af", chain)
+  pub fn set_sound(
+    &mut self,
+    filter: Filter,
+    equalizer: Option<Equalizer>,
+    effects: Effects,
+  ) -> Result<()> {
+    let chain = sound_chain(filter, equalizer, effects)?;
+    if chain.is_empty() {
+      return self.property(c"af", "");
+    }
+    // The length prefix lets the graph contain any character that mpv would parse.
+    self.property(c"af", &format!("lavfi=%{}%{chain}", chain.len()))
   }
+}
 
-  pub fn set_equalizer(&mut self, gains: Equalizer) -> Result<()> {
+/// Builds the libavfilter graph for the equalizer and effects, ending in one limiter.
+pub(crate) fn sound_chain(
+  filter: Filter,
+  equalizer: Option<Equalizer>,
+  effects: Effects,
+) -> Result<String> {
+  ensure!(
+    effects.valid(),
+    "effect levels go up to 100%, feedback up to {}% and echo delay from {} to {} ms",
+    Effects::MAX_FEEDBACK,
+    Effects::DELAY.start(),
+    Effects::DELAY.end()
+  );
+  let mut stages = Vec::new();
+  if let Some(gains) = equalizer {
     ensure!(
       gains
         .iter()
         .all(|gain| (-EQ_MAX_GAIN..=EQ_MAX_GAIN).contains(gain)),
       "EQ gains must be between -{EQ_MAX_GAIN} and {EQ_MAX_GAIN} dB"
     );
-    let mut bands = EQ_FREQUENCIES
-      .into_iter()
-      .zip(gains)
-      .filter(|&(_, gain)| gain != 0)
-      .map(|(frequency, gain)| format!("equalizer=f={frequency}:t=o:w=2:g={gain}"))
-      .peekable();
-    if bands.peek().is_none() {
-      return self.set_filter(Filter::Off);
+    stages.extend(
+      EQ_FREQUENCIES
+        .into_iter()
+        .zip(gains)
+        .filter(|&(_, gain)| gain != 0)
+        .map(|(frequency, gain)| format!("equalizer=f={frequency}:t=o:w=2:g={gain}")),
+    );
+  } else {
+    match filter {
+      Filter::Off => {}
+      Filter::Bass => stages.push("bass=g=5:f=100".to_owned()),
+      Filter::Voice => {
+        stages.push("highpass=f=90,equalizer=f=2500:t=q:w=1:g=4".to_owned());
+      }
     }
-    let chain = bands
-      .chain(std::iter::once("alimiter=limit=0.95:level=0".to_owned()))
-      .collect::<Vec<_>>()
-      .join(",");
-    self.property(c"af", &format!("lavfi=[{chain}]"))
   }
+  let mut power = 1.0;
+  if effects.echo > 0 {
+    let levels = echo_levels(effects);
+    power *= 1.0 + levels.iter().map(|level| level * level).sum::<f64>();
+    let join = |values: Vec<String>| values.join("|");
+    stages.push(format!(
+      "aecho=1:1:{}:{}",
+      join(
+        (1..=levels.len())
+          .map(|echo| (echo * usize::from(effects.delay)).to_string())
+          .collect()
+      ),
+      join(levels.iter().map(|level| format!("{level:.4}")).collect()),
+    ));
+  }
+  if effects.reverb > 0 {
+    let level = f64::from(effects.reverb) / 100.0;
+    power *= 1.0 + level * level;
+    stages.push(reverb(effects.space, level));
+  }
+  if stages.is_empty() {
+    return Ok(String::new());
+  }
+  if effects.active() {
+    // Compensate the added energy so effects do not push loud music into the limiter.
+    stages.push(format!("volume={:.4}", power.sqrt().recip()));
+  }
+  stages.push("alimiter=limit=0.95:level=0".to_owned());
+  Ok(stages.join(","))
+}
+
+fn echo_levels(effects: Effects) -> Vec<f64> {
+  const LIMIT: usize = 16;
+  const INAUDIBLE: f64 = 0.01;
+  let feedback = f64::from(effects.feedback) / 100.0;
+  std::iter::successors(Some(f64::from(effects.echo) / 100.0), |level| {
+    Some(level * feedback).filter(|level| *level >= INAUDIBLE)
+  })
+  .take(LIMIT)
+  .collect()
+}
+
+/// Convolves the music with decaying stereo noise, which behaves like the echoes of a real space.
+fn reverb(space: Space, level: f64) -> String {
+  let (seconds, delay) = match space {
+    Space::Room => (0.5, 8),
+    Space::Hall => (1.8, 20),
+    Space::Cathedral => (4.5, 35),
+  };
+  // The level falls 60 dB over the duration. A second seed makes the channels independent.
+  let decay = format!("(random(0)*2-1)*exp(-6.9*t/{seconds})");
+  let impulse = format!(
+    "aevalsrc='{decay}|if(eq(n,0),st(0,7919)*0,0)+{decay}':d={seconds}:s=48000,\
+     highpass=f=150,lowpass=f=6000,adelay={delay}:all=1"
+  );
+  format!(
+    "aresample=48000,aformat=channel_layouts=stereo,asplit[dry][send];{impulse}[impulse];\
+     [send][impulse]afir=irnorm=2[wet];\
+     [dry][wet]amix=inputs=2:normalize=0:weights='1 {level}':duration=first"
+  )
 }
 
 impl Drop for Engine {

@@ -6,10 +6,10 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use player_core::Filter;
+use player_core::{Effects, Filter, Space};
 
 use crate::{
-  engine::{Engine, Event},
+  engine::{Engine, Event, sound_chain},
   media::{Analyzer, inspect},
 };
 
@@ -98,11 +98,21 @@ fn libmpv_decodes_audio_and_applies_presets() -> Result<()> {
     );
   }
   assert!((duration.unwrap_or(0.0) - 1.0).abs() < 0.05);
-  engine.set_filter(Filter::Bass)?;
-  engine.set_filter(Filter::Voice)?;
-  engine.set_equalizer([4, -3, 2, 0, 0])?;
-  assert!(engine.set_equalizer([13, 0, 0, 0, 0]).is_err());
-  engine.set_filter(Filter::Off)?;
+  let off = Effects::default();
+  let full = Effects {
+    reverb: 100,
+    echo: 100,
+    feedback: Effects::MAX_FEEDBACK,
+    ..off
+  };
+  engine.set_sound(Filter::Bass, None, off)?;
+  engine.set_sound(Filter::Voice, None, full)?;
+  engine.set_sound(Filter::Off, Some([4, -3, 2, 0, 0]), off)?;
+  let invalid = engine.set_sound(Filter::Off, Some([13, 0, 0, 0, 0]), off);
+  assert!(invalid.is_err());
+  let invalid = engine.set_sound(Filter::Off, None, Effects { delay: 0, ..full });
+  assert!(invalid.is_err());
+  engine.set_sound(Filter::Off, None, off)?;
   Ok(())
 }
 
@@ -156,6 +166,12 @@ fn queue_and_position_survive_player_restart() -> Result<()> {
   player.handle(Command::Equalizer {
     gains: [4, -3, 2, 0, 0],
   })?;
+  let effects = Effects {
+    reverb: 30,
+    space: Space::Cathedral,
+    ..Effects::default()
+  };
+  player.handle(Command::Effects { effects })?;
   player.handle(Command::Seek { seconds: 0.55 })?;
   wait_for(&mut player, |state| state.position >= 0.5)?;
   drop(player);
@@ -169,6 +185,7 @@ fn queue_and_position_survive_player_restart() -> Result<()> {
   assert_eq!(state.playlists["test"], 2);
   assert_eq!(state.active_playlist.as_deref(), Some("test"));
   assert_eq!(state.equalizer, Some([4, -3, 2, 0, 0]));
+  assert_eq!(state.effects, effects);
   restored.handle(Command::Next)?;
   let state = wait_for(&mut restored, |state| {
     state.duration.is_some() && state.current == Some(1)
@@ -627,5 +644,82 @@ fn library_reads_tags_once_and_forgets_removed_tracks() -> Result<()> {
     );
     thread::sleep(Duration::from_millis(10));
   }
+  Ok(())
+}
+
+/// Renders a source through a sound chain and returns 48 kHz stereo frames.
+fn render(source: &str, effects: Effects) -> Result<Vec<[f32; 2]>> {
+  let mut chain = sound_chain(Filter::Off, None, effects)?;
+  if chain.is_empty() {
+    chain = "anull".to_owned();
+  }
+  let output = std::process::Command::new("ffmpeg")
+    .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", source])
+    .args(["-filter_complex", &chain, "-ac", "2", "-ar", "48000"])
+    .args(["-f", "f32le", "-"])
+    .output()?;
+  ensure!(
+    output.status.success(),
+    "{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let (samples, _) = output.stdout.as_chunks::<4>();
+  let samples: Vec<_> = samples.iter().copied().map(f32::from_le_bytes).collect();
+  Ok(samples.as_chunks::<2>().0.to_vec())
+}
+
+fn level(frames: &[[f32; 2]], from: f64, to: f64) -> f64 {
+  let range = (from * 48_000.0) as usize..(to * 48_000.0) as usize;
+  let frames = &frames[range];
+  let power: f64 = frames
+    .iter()
+    .flatten()
+    .map(|sample| f64::from(*sample).powi(2))
+    .sum();
+  (power / (frames.len() * 2) as f64).sqrt()
+}
+
+#[test]
+fn echo_repeats_and_reverb_decays_without_changing_loudness() -> Result<()> {
+  let click = "aevalsrc='if(between(t,0.5,0.502),0.8,0)':d=6:s=44100";
+  let echo = Effects {
+    echo: 50,
+    delay: 400,
+    feedback: 50,
+    ..Effects::default()
+  };
+  let frames = render(click, echo)?;
+  let [first, second] = [0.9, 1.3].map(|time| level(&frames, time, time + 0.01));
+  assert!((second / first - 0.5).abs() < 0.05, "{first} {second}");
+  assert!(level(&frames, 0.6, 0.85) < first / 1000.0);
+
+  let reverb = |space| Effects {
+    reverb: 100,
+    space,
+    ..Effects::default()
+  };
+  let tail = |space| -> Result<f64> { Ok(level(&render(click, reverb(space))?, 1.5, 2.0)) };
+  let [room, hall, cathedral] = [
+    tail(Space::Room)?,
+    tail(Space::Hall)?,
+    tail(Space::Cathedral)?,
+  ];
+  assert!(
+    room * 10.0 < hall && hall * 1.5 < cathedral,
+    "{room} {hall} {cathedral}"
+  );
+
+  let noise = "anoisesrc=a=0.3:d=6:r=48000:c=pink:seed=4";
+  let dry = level(&render(noise, Effects::default())?, 3.0, 5.0);
+  let both = Effects {
+    echo: 50,
+    ..reverb(Space::Hall)
+  };
+  let wet = level(&render(noise, both)?, 3.0, 5.0);
+  let change = 20.0 * (wet / dry).log10();
+  assert!(
+    change.abs() < 2.0,
+    "effects changed loudness by {change} dB"
+  );
   Ok(())
 }

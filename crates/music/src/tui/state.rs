@@ -1,7 +1,7 @@
 use std::{path::PathBuf, time::Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use player_core::{EQ_MAX_GAIN, Equalizer, Filter, MAX_RATING, Repeat};
+use player_core::{EQ_MAX_GAIN, Effects, Equalizer, Filter, MAX_RATING, Repeat, Space};
 use player_protocol::{Command, Playback, Snapshot};
 use ratatui::widgets::ListState;
 
@@ -38,6 +38,63 @@ pub(super) struct Prompt {
 pub(super) struct EqEditor {
   pub(super) gains: Equalizer,
   pub(super) band: usize,
+}
+
+pub(super) struct EffectsEditor {
+  pub(super) effects: Effects,
+  pub(super) row: usize,
+}
+
+impl EffectsEditor {
+  pub(super) const ROWS: usize = 5;
+
+  /// Returns the effects to apply when the user confirms them.
+  fn key(&mut self, key: KeyCode) -> Option<Effects> {
+    match key {
+      KeyCode::Up | KeyCode::Char('k') => self.row = self.row.saturating_sub(1),
+      KeyCode::Down | KeyCode::Char('j') => self.row = (self.row + 1).min(Self::ROWS - 1),
+      KeyCode::Left | KeyCode::Char('-') => self.adjust(false),
+      KeyCode::Right | KeyCode::Char('+' | '=') => self.adjust(true),
+      KeyCode::Char('0') => {
+        self.effects.reverb = 0;
+        self.effects.echo = 0;
+      }
+      KeyCode::Enter => return Some(self.effects),
+      _ => {}
+    }
+    None
+  }
+
+  fn adjust(&mut self, up: bool) {
+    let percent = |value: u8, max: u8| {
+      if up {
+        value.saturating_add(5).min(max)
+      } else {
+        value.saturating_sub(5)
+      }
+    };
+    let effects = &mut self.effects;
+    match self.row {
+      0 => effects.reverb = percent(effects.reverb, 100),
+      1 => {
+        effects.space = match (effects.space, up) {
+          (Space::Room, true) | (Space::Cathedral, false) => Space::Hall,
+          (Space::Hall | Space::Cathedral, true) => Space::Cathedral,
+          (Space::Room | Space::Hall, false) => Space::Room,
+        }
+      }
+      2 => effects.echo = percent(effects.echo, 100),
+      3 => {
+        let delay = if up {
+          effects.delay.saturating_add(25)
+        } else {
+          effects.delay.saturating_sub(25)
+        };
+        effects.delay = delay.clamp(*Effects::DELAY.start(), *Effects::DELAY.end());
+      }
+      _ => effects.feedback = percent(effects.feedback, Effects::MAX_FEEDBACK),
+    }
+  }
 }
 
 pub(super) enum PlaylistDialog {
@@ -180,6 +237,7 @@ pub(super) struct View {
   pub(super) help: bool,
   pub(super) help_scroll: u16,
   pub(super) equalizer: Option<EqEditor>,
+  pub(super) effects: Option<EffectsEditor>,
   pub(super) info_dialog: Option<InfoDialog>,
   pub(super) playlist_dialog: Option<PlaylistDialog>,
   pub(super) spectrum: Option<Spectrum>,
@@ -198,6 +256,7 @@ impl View {
   pub(super) fn modal(&self) -> bool {
     self.help
       || self.equalizer.is_some()
+      || self.effects.is_some()
       || self.playlist_dialog.is_some()
       || self.info_dialog.is_some()
   }
@@ -294,6 +353,16 @@ impl View {
         self.playlist_dialog = None;
       }
       return command.map(Action::Command);
+    }
+    if let Some(editor) = &mut self.effects {
+      if matches!(key.code, KeyCode::Esc | KeyCode::Char('x')) {
+        self.effects = None;
+        return None;
+      }
+      // The dialog stays open so different settings can be compared.
+      return editor
+        .key(key.code)
+        .map(|effects| Action::Command(Command::Effects { effects }));
     }
     if let Some(editor) = &mut self.equalizer {
       let gain = &mut editor.gains[editor.band];
@@ -417,6 +486,13 @@ impl View {
       self.equalizer = Some(EqEditor {
         gains: state.equalizer.unwrap_or_default(),
         band: 0,
+      });
+      return None;
+    }
+    if key.code == KeyCode::Char('x') {
+      self.effects = Some(EffectsEditor {
+        effects: state.effects,
+        row: 0,
       });
       return None;
     }

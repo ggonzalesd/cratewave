@@ -20,7 +20,7 @@ use std::{env, path::PathBuf};
 
 use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
-use player_core::{Filter, Repeat};
+use player_core::{Effects, Filter, Repeat, Space};
 use player_protocol::Command;
 
 use crate::paths::{Paths, media_files, user_path};
@@ -76,6 +76,26 @@ enum Action {
   Filter {
     preset: Preset,
   },
+  /// Change reverb and echo. Options you leave out keep their value.
+  Effects {
+    /// Turn off every effect before applying the other options.
+    #[arg(long)]
+    off: bool,
+    /// Reverb level from 0 to 100.
+    #[arg(long)]
+    reverb: Option<u8>,
+    #[arg(long)]
+    space: Option<SpaceSize>,
+    /// Echo level from 0 to 100.
+    #[arg(long)]
+    echo: Option<u8>,
+    /// Milliseconds between echoes, from 50 to 1000.
+    #[arg(long)]
+    delay: Option<u16>,
+    /// Percentage each echo keeps from the previous one, from 0 to 80.
+    #[arg(long)]
+    feedback: Option<u8>,
+  },
   Repeat {
     mode: LoopMode,
   },
@@ -122,6 +142,13 @@ enum Preset {
   Off,
   Bass,
   Voice,
+}
+
+#[derive(Clone, ValueEnum)]
+enum SpaceSize {
+  Room,
+  Hall,
+  Cathedral,
 }
 
 #[derive(Clone, ValueEnum)]
@@ -199,6 +226,36 @@ fn main() -> Result<()> {
         Preset::Voice => Filter::Voice,
       },
     },
+    Action::Effects {
+      off,
+      reverb,
+      space,
+      echo,
+      delay,
+      feedback,
+    } => {
+      server::ensure_running(&paths)?;
+      let mut effects = ipc::status(&socket)?.effects;
+      if off {
+        effects = Effects {
+          reverb: 0,
+          echo: 0,
+          ..effects
+        };
+      }
+      effects.reverb = reverb.unwrap_or(effects.reverb);
+      effects.echo = echo.unwrap_or(effects.echo);
+      effects.delay = delay.unwrap_or(effects.delay);
+      effects.feedback = feedback.unwrap_or(effects.feedback);
+      if let Some(space) = space {
+        effects.space = match space {
+          SpaceSize::Room => Space::Room,
+          SpaceSize::Hall => Space::Hall,
+          SpaceSize::Cathedral => Space::Cathedral,
+        };
+      }
+      Command::Effects { effects }
+    }
     Action::Repeat { mode } => Command::Repeat {
       mode: match mode {
         LoopMode::Off => Repeat::Off,

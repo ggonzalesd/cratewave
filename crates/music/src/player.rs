@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use player_core::{MAX_RATING, Queue, Repeat};
+use player_core::{Effects, Equalizer, Filter, MAX_RATING, Queue, Repeat};
 use player_protocol::{
   Command, EnqueueStats, Media, Playback, Response, Snapshot, TrackNavigation,
 };
@@ -84,11 +84,7 @@ impl Player {
     mut engine: Engine,
   ) -> Result<Self> {
     engine.property(c"volume", &queue.volume.to_string())?;
-    if let Some(gains) = queue.equalizer {
-      engine.set_equalizer(gains)?;
-    } else {
-      engine.set_filter(queue.filter)?;
-    }
+    engine.set_sound(queue.filter, queue.equalizer, queue.effects)?;
     Ok(Self {
       queue,
       engine,
@@ -123,6 +119,7 @@ impl Player {
       volume: self.queue.volume,
       filter: self.queue.filter,
       equalizer: self.queue.equalizer,
+      effects: self.queue.effects,
       repeat: self.queue.repeat,
       shuffle: self.queue.shuffle,
       track_navigation: Some(TrackNavigation {
@@ -154,6 +151,19 @@ impl Player {
       .as_ref()
       .map_or_else(Default::default, |library| library.page(after));
     Response::Library { tracks, more }
+  }
+
+  fn set_sound(
+    &mut self,
+    filter: Filter,
+    equalizer: Option<Equalizer>,
+    effects: Effects,
+  ) -> Result<()> {
+    self.engine.set_sound(filter, equalizer, effects)?;
+    self.queue.filter = filter;
+    self.queue.equalizer = equalizer;
+    self.queue.effects = effects;
+    Ok(())
   }
 
   fn sync_library(&self) {
@@ -269,14 +279,13 @@ impl Player {
         self.queue.volume = value;
       }
       Command::Filter { preset } => {
-        self.engine.set_filter(preset)?;
-        self.queue.filter = preset;
-        self.queue.equalizer = None;
+        self.set_sound(preset, None, self.queue.effects)?;
       }
       Command::Equalizer { gains } => {
-        self.engine.set_equalizer(gains)?;
-        self.queue.filter = player_core::Filter::Off;
-        self.queue.equalizer = Some(gains);
+        self.set_sound(Filter::Off, Some(gains), self.queue.effects)?;
+      }
+      Command::Effects { effects } => {
+        self.set_sound(self.queue.filter, self.queue.equalizer, effects)?;
       }
       Command::Repeat { mode } => self.queue.repeat = mode,
       Command::Shuffle { enabled } => self.queue.set_shuffle(enabled),

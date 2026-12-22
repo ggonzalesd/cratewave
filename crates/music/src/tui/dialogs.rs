@@ -1,4 +1,4 @@
-use player_core::{EQ_FREQUENCIES, EQ_MAX_GAIN};
+use player_core::{EQ_FREQUENCIES, EQ_MAX_GAIN, Effects, Space};
 use ratatui::{
   Frame,
   layout::{Constraint, Layout, Rect},
@@ -9,7 +9,7 @@ use ratatui::{
 
 use super::{
   display::{Palette, clean, minutes},
-  state::{EqEditor, InfoDialog, PlaylistDialog, Tab, View},
+  state::{EffectsEditor, EqEditor, InfoDialog, PlaylistDialog, Tab, View},
 };
 
 fn popup(area: Rect, width: u16, height: u16) -> Rect {
@@ -60,6 +60,79 @@ pub(super) fn draw_equalizer(frame: &mut Frame, area: Rect, editor: &EqEditor, p
         .border_type(BorderType::Rounded)
         .title(Line::styled(" Equalizer ", palette.accent())),
     ),
+    popup,
+  );
+}
+
+pub(super) fn draw_effects(
+  frame: &mut Frame,
+  area: Rect,
+  editor: &EffectsEditor,
+  applied: Effects,
+  palette: &Palette,
+) {
+  const BAR: usize = 20;
+  let effects = editor.effects;
+  let bar = |value: u16, min: u16, max: u16| {
+    let filled = usize::from(value - min) * BAR / usize::from(max - min);
+    format!("{}{}", "━".repeat(filled), "─".repeat(BAR - filled))
+  };
+  let percent = |value: u8, max: u8| (bar(value.into(), 0, max.into()), format!("{value}%"));
+  let space = match effects.space {
+    Space::Room => "Room",
+    Space::Hall => "Hall",
+    Space::Cathedral => "Cathedral",
+  };
+  let (delay_min, delay_max) = (*Effects::DELAY.start(), *Effects::DELAY.end());
+  let rows: [(&str, (String, String)); EffectsEditor::ROWS] = [
+    ("Reverb", percent(effects.reverb, 100)),
+    (
+      "  Space",
+      (
+        format!("{:BAR$}", "Room · Hall · Cathedral"),
+        space.to_owned(),
+      ),
+    ),
+    ("Echo", percent(effects.echo, 100)),
+    (
+      "  Delay",
+      (
+        bar(effects.delay, delay_min, delay_max),
+        format!("{} ms", effects.delay),
+      ),
+    ),
+    (
+      "  Repeats",
+      percent(effects.feedback, Effects::MAX_FEEDBACK),
+    ),
+  ];
+  let mut lines: Vec<_> = rows
+    .into_iter()
+    .enumerate()
+    .map(|(index, (label, (control, value)))| {
+      let style = if editor.row == index {
+        palette.selection()
+      } else {
+        Style::default()
+      };
+      Line::styled(format!(" {label:<10}{control:<24}{value:>9} "), style)
+    })
+    .collect();
+  lines.extend([
+    Line::styled(
+      if effects == applied {
+        " Applied"
+      } else {
+        " Press Enter to hear the changes"
+      },
+      palette.accent(),
+    ),
+    Line::styled(" ↑↓ Select  ←→ Adjust  0 Off  Esc Close", palette.muted()),
+  ]);
+  let popup = popup(area, 47, 9);
+  frame.render_widget(Clear, popup);
+  frame.render_widget(
+    Paragraph::new(lines).block(dialog_block(" Effects ", palette)),
     popup,
   );
 }
@@ -298,7 +371,11 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette:
   }
   rows.push((
     "Audio",
-    &[("+ / −", "Volume"), ("e / f", "Edit EQ / cycle presets")][..],
+    &[
+      ("+ / −", "Volume"),
+      ("e / f", "Edit EQ / cycle presets"),
+      ("x", "Reverb and echo"),
+    ][..],
   ));
   let lines = rows
     .into_iter()

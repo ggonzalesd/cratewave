@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use player_core::{Equalizer, Filter, Repeat};
+use player_core::{Effects, Equalizer, Filter, Repeat};
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: u16 = 1;
@@ -55,6 +55,9 @@ pub enum Command {
   },
   Equalizer {
     gains: Equalizer,
+  },
+  Effects {
+    effects: Effects,
   },
   Repeat {
     mode: Repeat,
@@ -157,6 +160,8 @@ pub struct Snapshot {
   pub filter: Filter,
   #[serde(default)]
   pub equalizer: Option<Equalizer>,
+  #[serde(default)]
+  pub effects: Effects,
   pub repeat: Repeat,
   pub shuffle: bool,
   #[serde(default)]
