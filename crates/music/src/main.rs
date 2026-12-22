@@ -6,6 +6,7 @@ mod capture;
 #[allow(unsafe_code)]
 mod engine;
 mod ipc;
+mod library;
 #[allow(unsafe_code)]
 mod media;
 mod mpris;

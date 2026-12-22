@@ -8,9 +8,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use player_protocol::Playback;
 
-use super::{
-  Action, FRAME_INTERVAL, Update, dispatch, has_terminal, receive_state, run_command, run_ui,
-};
+use super::{Action, FRAME_INTERVAL, Update, dispatch, has_terminal, run_command, run_ui};
 use crate::player::Player;
 
 pub fn play_file(path: PathBuf) -> Result<()> {
@@ -38,7 +36,6 @@ fn play(
   ui: Option<(&Receiver<Action>, &SyncSender<Update>)>,
 ) -> Result<()> {
   let mut player = Player::direct(path, cache)?;
-  let mut cover = None;
   let mut previous = None;
   loop {
     player.tick()?;
@@ -55,7 +52,7 @@ fn play(
     };
     if previous.as_ref() != Some(&state) {
       previous = Some(state.clone());
-      if !receive_state(Box::new(state), &mut cover, output) {
+      if output.send(Update::State(Box::new(state))).is_err() {
         return Ok(());
       }
     }

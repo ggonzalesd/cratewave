@@ -1,26 +1,28 @@
-use std::{env, path::Path};
+use std::env;
 
-use image::{ImageReader, RgbImage, imageops::FilterType};
 use player_core::{Filter, Repeat};
 use player_protocol::{Playback, Snapshot};
 use ratatui::{
   Frame,
-  layout::{Constraint, Layout, Rect},
+  layout::{Constraint, Layout, Rect, Size},
   style::{Color, Modifier, Style},
   text::{Line, Span},
   widgets::{List, ListItem, Paragraph, Wrap},
 };
 
 use super::{
+  art::Artwork,
+  catalog::Row,
   dialogs,
   spectrum::{Spectrum, SpectrumMode},
-  state::View,
+  state::{Tab, View},
   waveform::Waveform,
 };
 use crate::player::title;
 
-const COVER_WIDTH: u16 = 16;
-const COVER_HEIGHT: u16 = 8;
+const MIN_COVER: Size = Size::new(8, 4);
+/// Title, metadata and the blank row under the cover.
+const DETAILS_HEIGHT: u16 = 5;
 
 #[derive(Default)]
 pub(super) struct Areas {
@@ -29,7 +31,7 @@ pub(super) struct Areas {
 }
 
 pub(super) struct Palette {
-  color: bool,
+  pub(super) color: bool,
   nerd: bool,
 }
 
@@ -73,7 +75,7 @@ pub(super) fn draw(
   frame: &mut Frame,
   view: &mut View,
   state: Option<&Snapshot>,
-  art: Option<&RgbImage>,
+  art: &mut Artwork,
 ) -> Areas {
   let area = frame.area();
   let area = Rect::new(
@@ -83,6 +85,7 @@ pub(super) fn draw(
     area.height,
   );
   let palette = Palette::new();
+  let modal = view.modal();
   let compact = area.width < 72 || area.height < 12;
   let visualizing = view.spectrum.is_some();
   let wave_height = match area.height {
@@ -158,14 +161,14 @@ pub(super) fn draw(
     Rect::default()
   } else if view.direct {
     if let Some(state) = state {
-      draw_details(frame, state, body, art, &palette);
+      draw_details(frame, state, body, art, modal, &palette);
     }
     Rect::default()
   } else {
     if let Some(state) = state
       && !details.is_empty()
     {
-      draw_details(frame, state, details, art, &palette);
+      draw_details(frame, state, details, art, modal, &palette);
     }
     draw_list(frame, view, state, list, &palette)
   };
@@ -211,7 +214,15 @@ pub(super) fn draw(
         ("i", "Info"),
         ("?", "Keys"),
       ]
-    } else if view.playlists {
+    } else if view.tab == Tab::Library {
+      &[
+        ("Enter", "Open"),
+        ("Esc", "Back"),
+        ("/", "Search"),
+        ("Tab", "Playlists"),
+        ("?", "Keys"),
+      ]
+    } else if view.tab == Tab::Playlists {
       &[
         ("v", "Spectrum"),
         ("Enter", "Open"),
@@ -308,83 +319,65 @@ fn draw_list(
   area: Rect,
   palette: &Palette,
 ) -> Rect {
-  let items: Vec<ListItem> = state.map_or_else(Vec::new, |state| {
-    if view.playlists {
-      state
-        .playlists
-        .iter()
-        .map(|(name, count)| {
-          ListItem::new(Line::from(vec![
-            Span::styled(
-              if state.active_playlist.as_ref() == Some(name) {
-                "● "
-              } else {
-                "  "
-              },
-              palette.accent(),
-            ),
-            Span::raw(clean(name)),
-            Span::styled(format!("  ({count})"), palette.muted()),
-          ]))
-        })
-        .collect()
-    } else {
-      view
-        .visible(state)
-        .into_iter()
-        .map(|index| {
-          let path = &state.tracks[index];
-          let current = state.current == Some(index);
-          let label = if current {
-            title(&state.media, path)
-          } else {
-            path
-              .file_name()
-              .unwrap_or(path.as_os_str())
-              .to_string_lossy()
-              .into_owned()
-          };
-          let mut row = vec![Span::styled(
-            if current {
-              palette.icon("\u{f04b} ", "▶ ")
+  let items: Vec<ListItem> = state.map_or_else(Vec::new, |state| match view.tab {
+    Tab::Playlists => state
+      .playlists
+      .iter()
+      .map(|(name, count)| {
+        ListItem::new(Line::from(vec![
+          Span::styled(
+            if state.active_playlist.as_ref() == Some(name) {
+              "● "
             } else {
               "  "
             },
             palette.accent(),
-          )];
-          if let Some(rating) = state.ratings.get(path) {
-            row.push(Span::styled(
-              format!("{}{}  ", palette.icon("\u{f005}", "★"), rating),
-              palette.accent(),
-            ));
-          }
-          row.push(Span::styled(
-            clean(&label),
-            if current {
-              palette.accent()
-            } else {
-              Style::default()
-            },
-          ));
-          ListItem::new(Line::from(row))
-        })
-        .collect()
-    }
+          ),
+          Span::raw(clean(name)),
+          Span::styled(format!("  ({count})"), palette.muted()),
+        ]))
+      })
+      .collect(),
+    Tab::Library => view
+      .catalog
+      .rows()
+      .iter()
+      .map(|row| match row {
+        Row::Group { name, detail } => ListItem::new(Line::from(vec![
+          Span::raw(clean(name)),
+          Span::styled(format!("  {}", clean(detail)), palette.muted()),
+        ])),
+        Row::Track(index) => track_item(view, state, *index, palette),
+      })
+      .collect(),
+    Tab::Queue => view
+      .visible(state)
+      .into_iter()
+      .map(|index| track_item(view, state, index, palette))
+      .collect(),
   });
-  let tabs = if view.playlists {
-    "Queue   [Playlists]"
-  } else {
-    "[Queue]   Playlists"
+  let tabs = match view.tab {
+    Tab::Queue => "[Queue]  Library  Playlists",
+    Tab::Library => "Queue  [Library]  Playlists",
+    Tab::Playlists => "Queue  Library  [Playlists]",
   };
   let count = items.len();
   let query = view.search_text();
-  let label = if view.playlists || query.is_empty() {
-    match state.and_then(|state| state.active_playlist.as_deref()) {
-      Some(name) if !view.playlists => format!("  {count} · {}", clean(name)),
-      _ => format!("  {count}"),
-    }
-  } else {
-    format!("  {count}  /{}", clean(query))
+  let pending = state
+    .and_then(|state| state.library)
+    .map_or(0, |library| library.pending);
+  let label = match view.tab {
+    Tab::Library if pending > 0 => format!("  Reading tags · {pending} left"),
+    Tab::Library => match view.catalog.location() {
+      Some(location) => format!("  {count} · {}", clean(&location)),
+      None => format!("  {count} artists"),
+    },
+    Tab::Queue if !query.is_empty() => format!("  {count}  /{}", clean(query)),
+    Tab::Queue => match state.and_then(|state| state.active_playlist.as_deref()) {
+      Some(name) => format!("  {count} · {}", clean(name)),
+      None => format!("  {count}"),
+    },
+    Tab::Playlists => format!("  {count}"),
   };
   let [heading, inner] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
   frame.render_widget(
@@ -397,9 +390,9 @@ fn draw_list(
   if items.is_empty() {
     let message = if state.is_none() {
       "Waiting for player…"
-    } else if view.playlists {
+    } else if view.tab == Tab::Playlists {
       "Press s to save the queue as a playlist."
-    } else if !query.is_empty() {
+    } else if view.tab == Tab::Queue && !query.is_empty() {
       "No matching tracks."
     } else {
       "Press a to add music or a folder."
@@ -414,11 +407,59 @@ fn draw_list(
   inner
 }
 
+fn track_item(view: &View, state: &Snapshot, index: usize, palette: &Palette) -> ListItem<'static> {
+  let Some(path) = state.tracks.get(index) else {
+    return ListItem::new("");
+  };
+  let current = state.current == Some(index);
+  let broken = state.broken.contains_key(path);
+  let marker = if current {
+    palette.icon("\u{f04b} ", "▶ ")
+  } else if broken {
+    "✗ "
+  } else {
+    "  "
+  };
+  let mut row = vec![Span::styled(marker, palette.accent())];
+  if let Some(rating) = state.ratings.get(path) {
+    row.push(Span::styled(
+      format!("{}{}  ", palette.icon("\u{f005}", "★"), rating),
+      palette.accent(),
+    ));
+  }
+  let tags = view.catalog.tags(path);
+  let label = match tags.and_then(|tags| tags.title.clone()) {
+    Some(title) => title,
+    None if current => title(&state.media, path),
+    None => path
+      .file_name()
+      .unwrap_or(path.as_os_str())
+      .to_string_lossy()
+      .into_owned(),
+  };
+  let style = if current {
+    palette.accent()
+  } else if broken {
+    palette.muted().add_modifier(Modifier::CROSSED_OUT)
+  } else {
+    Style::default()
+  };
+  row.push(Span::styled(clean(&label), style));
+  if let Some(artist) = tags.and_then(|tags| tags.artist.as_deref()) {
+    row.push(Span::styled(
+      format!("  {}", clean(artist)),
+      palette.muted(),
+    ));
+  }
+  ListItem::new(Line::from(row))
+}
+
 fn draw_details(
   frame: &mut Frame,
   state: &Snapshot,
   area: Rect,
-  art: Option<&RgbImage>,
+  art: &mut Artwork,
+  modal: bool,
   palette: &Palette,
 ) {
   let name = state
@@ -434,10 +475,19 @@ fn draw_details(
     .map(String::as_str)
     .collect::<Vec<_>>()
     .join("  ·  ");
-  let show_cover = art.is_some() && area.width >= COVER_WIDTH && area.height >= COVER_HEIGHT + 4;
+  let space = Size::new(area.width, area.height.saturating_sub(DETAILS_HEIGHT));
+  let cover_height = if space.width >= MIN_COVER.width && space.height >= MIN_COVER.height {
+    art.height(space)
+  } else {
+    0
+  };
   let [heading, cover, details] = Layout::vertical([
     Constraint::Length(1),
-    Constraint::Length(if show_cover { COVER_HEIGHT + 1 } else { 0 }),
+    Constraint::Length(if cover_height > 0 {
+      cover_height + 1
+    } else {
+      0
+    }),
     Constraint::Min(0),
   ])
   .areas(area);
@@ -445,8 +495,8 @@ fn draw_details(
     Paragraph::new(Line::styled("Now playing", palette.muted())),
     heading,
   );
-  if let Some(image) = art.filter(|_| show_cover) {
-    frame.render_widget(Paragraph::new(art_lines(image, palette.color)), cover);
+  if cover_height > 0 {
+    art.draw(frame, cover, modal, palette.color);
   }
   frame.render_widget(
     Paragraph::new(vec![
@@ -560,55 +610,6 @@ fn draw_timeline(
     wave,
   );
   wave
-}
-
-pub(super) fn load_art(path: &Path) -> Option<RgbImage> {
-  let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
-  let mut limits = image::Limits::default();
-  limits.max_image_width = Some(8192);
-  limits.max_image_height = Some(8192);
-  limits.max_alloc = Some(32 * 1024 * 1024);
-  reader.limits(limits);
-  Some(
-    reader
-      .decode()
-      .ok()?
-      .resize_exact(
-        u32::from(COVER_WIDTH),
-        u32::from(COVER_HEIGHT) * 2,
-        FilterType::Triangle,
-      )
-      .into_rgb8(),
-  )
-}
-
-fn art_lines(image: &RgbImage, color: bool) -> Vec<Line<'static>> {
-  (0..COVER_HEIGHT)
-    .map(|row| {
-      Line::from(
-        (0..COVER_WIDTH)
-          .map(|column| {
-            let [r, g, b] = image.get_pixel(u32::from(column), u32::from(row) * 2).0;
-            let [br, bg, bb] = image.get_pixel(u32::from(column), u32::from(row) * 2 + 1).0;
-            if color {
-              Span::styled(
-                "▀",
-                Style::default()
-                  .fg(Color::Rgb(r, g, b))
-                  .bg(Color::Rgb(br, bg, bb)),
-              )
-            } else {
-              Span::raw(if u16::from(r) + u16::from(g) + u16::from(b) > 300 {
-                "■"
-              } else {
-                "·"
-              })
-            }
-          })
-          .collect::<Vec<_>>(),
-      )
-    })
-    .collect()
 }
 
 fn playback(state: Playback) -> &'static str {

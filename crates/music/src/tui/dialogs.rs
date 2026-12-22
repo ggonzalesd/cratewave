@@ -9,7 +9,7 @@ use ratatui::{
 
 use super::{
   display::{Palette, clean, minutes},
-  state::{EqEditor, InfoDialog, PlaylistDialog, View},
+  state::{EqEditor, InfoDialog, PlaylistDialog, Tab, View},
 };
 
 fn popup(area: Rect, width: u16, height: u16) -> Rect {
@@ -114,6 +114,10 @@ pub(super) fn draw_file_info(
       ("Title", info.title.clone()),
       ("Artist", info.artist.clone()),
       ("Album", info.album.clone()),
+      ("Album artist", info.album_artist.clone()),
+      ("Disc", info.disc.clone()),
+      ("Track", info.track.clone()),
+      ("Date", info.date.clone()),
     ];
     lines.extend(
       fields
@@ -121,7 +125,7 @@ pub(super) fn draw_file_info(
         .filter_map(|(label, value)| value.as_ref().map(|value| field(label, value))),
     );
     if let Some(error) = &info.error {
-      lines.push(Line::styled(clean(error), palette.muted()));
+      lines.push(field("Cannot play", error));
     }
   } else {
     lines.push(Line::styled("Reading file information…", palette.muted()));
@@ -225,7 +229,15 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette:
     ("0–5", "Clear or set track rating"),
     ("d", "Remove track entry"),
     ("J / K", "Reorder track"),
-    ("/", "Search tracks"),
+    ("/", "Search title, artist, album or path"),
+    ("Tab", "Browse the library"),
+  ];
+  let library = [
+    ("Enter", "Open artist or album / play"),
+    ("Esc", "Go back"),
+    ("i / c", "Inspect / copy track"),
+    ("0–5", "Clear or set track rating"),
+    ("/", "Search title, artist, album or path"),
     ("Tab", "Browse playlists"),
   ];
   let mut playback = vec![
@@ -269,13 +281,13 @@ pub(super) fn draw_help(frame: &mut Frame, area: Rect, view: &mut View, palette:
       ][..],
     ));
   } else {
-    rows.push(if view.playlists {
-      ("Playlists", &browse)
-    } else {
-      ("Tracks", &tracks)
+    rows.push(match view.tab {
+      Tab::Playlists => ("Playlists", &browse[..]),
+      Tab::Library => ("Library", &library[..]),
+      Tab::Queue => ("Tracks", &tracks[..]),
     });
     rows.push((
-      "Library",
+      "General",
       &[
         ("↑↓ / j / k", "Select"),
         ("s / S", "Save / save as"),
