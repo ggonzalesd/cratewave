@@ -2,6 +2,7 @@
 
 use std::{
   collections::{BTreeMap, VecDeque},
+  ops::RangeInclusive,
   path::PathBuf,
 };
 
@@ -25,6 +26,58 @@ pub enum Filter {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum Space {
+  Room,
+  #[default]
+  Hall,
+  Cathedral,
+}
+
+/// Reverb and echo settings. A zero level turns that effect off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Effects {
+  /// Reverb level from 0 to 100 percent.
+  pub reverb: u8,
+  pub space: Space,
+  /// Level of the first echo from 0 to 100 percent.
+  pub echo: u8,
+  /// Time between echoes in milliseconds.
+  pub delay: u16,
+  /// Level each echo keeps from the previous one, in percent.
+  pub feedback: u8,
+}
+
+impl Effects {
+  pub const DELAY: RangeInclusive<u16> = 50..=1_000;
+  pub const MAX_FEEDBACK: u8 = 80;
+
+  pub fn active(&self) -> bool {
+    self.reverb > 0 || self.echo > 0
+  }
+
+  pub fn valid(&self) -> bool {
+    self.reverb <= 100
+      && self.echo <= 100
+      && self.feedback <= Self::MAX_FEEDBACK
+      && Self::DELAY.contains(&self.delay)
+  }
+}
+
+impl Default for Effects {
+  fn default() -> Self {
+    Self {
+      reverb: 0,
+      space: Space::Hall,
+      echo: 0,
+      delay: 300,
+      feedback: 40,
+    }
+  }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Repeat {
   #[default]
   Off,
@@ -41,6 +94,7 @@ pub struct Queue {
   pub volume: f64,
   pub filter: Filter,
   pub equalizer: Option<Equalizer>,
+  pub effects: Effects,
   pub repeat: Repeat,
   pub shuffle: bool,
   pub playlists: BTreeMap<String, Vec<PathBuf>>,
@@ -60,6 +114,7 @@ impl Default for Queue {
       volume: 80.0,
       filter: Filter::Off,
       equalizer: None,
+      effects: Effects::default(),
       repeat: Repeat::Off,
       shuffle: false,
       playlists: BTreeMap::new(),

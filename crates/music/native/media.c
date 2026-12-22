@@ -1,6 +1,9 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/avstring.h>
 #include <libavutil/dict.h>
+#include <libavutil/error.h>
+#include <libavutil/log.h>
 #include <libavutil/mem.h>
 #include <libswresample/swresample.h>
 #include <stdint.h>
@@ -12,6 +15,10 @@ typedef struct {
   char *title;
   char *artist;
   char *album;
+  char *album_artist;
+  char *disc;
+  char *track;
+  char *date;
   uint8_t *cover;
   size_t cover_size;
   const char *format;
@@ -19,6 +26,7 @@ typedef struct {
   int64_t duration_us;
   int sample_rate;
   int channels;
+  int audio_status;
 } music_media;
 
 typedef struct {
@@ -32,7 +40,15 @@ void music_media_free(music_media *media) {
   av_free(media->title);
   av_free(media->artist);
   av_free(media->album);
+  av_free(media->album_artist);
+  av_free(media->disc);
+  av_free(media->track);
+  av_free(media->date);
   av_free(media->cover);
+}
+
+void music_media_error(int error, char *text, size_t size) {
+  av_strerror(error, text, size);
 }
 
 static char *copy_tag(AVDictionary *format, AVDictionary *stream, const char *key) {
@@ -41,6 +57,26 @@ static char *copy_tag(AVDictionary *format, AVDictionary *stream, const char *ke
     entry = av_dict_get(stream, key, NULL, 0);
   }
   return entry ? av_strdup(entry->value) : NULL;
+}
+
+static AVPacket *find_cover(AVFormatContext *format) {
+  AVPacket *first = NULL;
+  for (unsigned int index = 0; index < format->nb_streams; index++) {
+    AVStream *stream = format->streams[index];
+    AVPacket *picture = &stream->attached_pic;
+    if (!(stream->disposition & AV_DISPOSITION_ATTACHED_PIC) ||
+        picture->size <= 0 || picture->size > MAX_COVER_BYTES) {
+      continue;
+    }
+    const AVDictionaryEntry *kind = av_dict_get(stream->metadata, "comment", NULL, 0);
+    if (kind && !av_strcasecmp(kind->value, "Cover (front)")) {
+      return picture;
+    }
+    if (!first) {
+      first = picture;
+    }
+  }
+  return first;
 }
 
 static void add_peaks(waveform *wave, const int16_t *pcm, int count) {
@@ -145,6 +181,8 @@ int music_media_read(const char *path, music_media *media, int16_t (*bins)[2], s
   if (count != 0 && (count < 2 || count % 2 != 0)) {
     return AVERROR(EINVAL);
   }
+  // Decoder messages would be printed over the terminal interface.
+  av_log_set_level(AV_LOG_QUIET);
   AVFormatContext *format = NULL;
   AVDictionary *options = NULL;
   av_dict_set(&options, "protocol_whitelist", "file", 0);
@@ -164,7 +202,12 @@ int music_media_read(const char *path, music_media *media, int16_t (*bins)[2], s
   media->title = copy_tag(format->metadata, tags, "title");
   media->artist = copy_tag(format->metadata, tags, "artist");
   media->album = copy_tag(format->metadata, tags, "album");
+  media->audio_status = audio < 0 ? audio : 0;
   if (count == 0) {
+    media->album_artist = copy_tag(format->metadata, tags, "album_artist");
+    media->disc = copy_tag(format->metadata, tags, "disc");
+    media->track = copy_tag(format->metadata, tags, "track");
+    media->date = copy_tag(format->metadata, tags, "date");
     media->format = format->iformat->name;
     media->duration_us = format->duration;
     if (audio >= 0) {
@@ -180,16 +223,11 @@ int music_media_read(const char *path, music_media *media, int16_t (*bins)[2], s
     avformat_close_input(&format);
     return 0;
   }
-  for (unsigned int index = 0; index < format->nb_streams; index++) {
-    AVStream *stream = format->streams[index];
-    AVPacket *picture = &stream->attached_pic;
-    if ((stream->disposition & AV_DISPOSITION_ATTACHED_PIC) &&
-        picture->size > 0 && picture->size <= MAX_COVER_BYTES) {
-      media->cover = av_memdup(picture->data, picture->size);
-      if (media->cover) {
-        media->cover_size = picture->size;
-      }
-      break;
+  AVPacket *picture = find_cover(format);
+  if (picture) {
+    media->cover = av_memdup(picture->data, picture->size);
+    if (media->cover) {
+      media->cover_size = picture->size;
     }
   }
   waveform wave = { .bins = bins, .count = count, .samples = 0, .width = 1 };

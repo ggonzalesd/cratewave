@@ -75,8 +75,15 @@ Cuando la TUI detecta una compilación distinta en el servidor, recomienda
 interrumpir la reproducción. El comando guarda la sesión y arranca el servidor
 con el binario seleccionado. La TUI se reconecta y el audio vuelve en pausa.
 
+Si una pista falta, está dañada o no contiene audio, Cratewave pasa a la
+siguiente. La barra inferior muestra el archivo y el motivo durante 12 segundos,
+la lista lo marca con `✗` y el servidor lo anota en `server.log`. Pulsa `i` sobre
+la pista para volver a ver el motivo. Los fallos del dispositivo de audio
+detienen la reproducción sin saltar pistas.
+
 La TUI adapta el diseño al ancho de la terminal. `a` agrega archivos o
-carpetas. Las carpetas se recorren por orden de ruta, incluidas las subcarpetas.
+carpetas. Las carpetas se recorren por orden de ruta, incluidas las subcarpetas
+y los enlaces simbólicos.
 Al agregar, el servidor omite las rutas que ya están en la cola y las
 repetidas de la misma operación, incluso si se pasaron como enlaces
 simbólicos al mismo archivo. `play` reproduce la primera ruta solicitada,
@@ -85,17 +92,41 @@ usando la entrada existente cuando ya está en la cola.
 En la vista de playlists, selecciona una y pulsa `Enter` para abrir sus
 pistas. Agregar, quitar o reordenar pistas dentro de la playlist abierta
 actualiza esa misma lista al instante. `s` guarda la playlist activa o pide
-un nombre si no hay ninguna. `S` abre Guardar como. `Tab` cambia entre la
-vista de pistas y el catálogo de playlists, `J/K`
-mueve la entrada seleccionada y `/` filtra la cola mientras escribes.
+un nombre si no hay ninguna. `S` abre Guardar como. `Tab` recorre la cola,
+la biblioteca y el catálogo de playlists, `J/K`
+mueve la entrada seleccionada y `/` filtra la cola mientras escribes. La
+búsqueda encuentra las pistas que contienen todas las palabras en el título,
+artista, álbum, fecha o ruta.
 `Enter` conserva el filtro y `Esc` lo cancela o lo borra. Pulsa `?` para ver
 los atajos. Las flechas izquierda y derecha saltan cinco segundos, y un clic
 en la forma de onda salta a ese punto de la pista. Las portadas se buscan en
-las etiquetas del archivo y junto a él, por ejemplo en `cover.jpg` o
-`folder.png`. La vista amplia las muestra con bloques Unicode de color.
+las etiquetas del archivo y junto a él: una imagen con el nombre de la pista, o
+`cover`, `folder`, `front`, `album`, `albumart` o `artwork`, en JPEG, PNG, WebP,
+GIF o BMP y sin distinguir mayúsculas. La vista amplia las muestra como imágenes
+en terminales compatibles con los protocolos de Kitty, Sixel o iTerm2, y con
+bloques Unicode de color en las demás. `MUSIC_IMAGES` fuerza un modo: `blocks`,
+`kitty`, `sixel` o `iterm2`.
+
+La biblioteca agrupa las pistas de la cola por artista y álbum. `Enter` abre un
+grupo o reproduce una pista y `Esc` vuelve atrás. Si falta la etiqueta de
+artista, se deduce de nombres como `Artista - Título.mp3`. El servidor lee las
+etiquetas de la cola y las playlists en segundo plano y las guarda en caché.
+
 `e` abre el ecualizador de cinco bandas. Usa `↑/↓` para seleccionar la banda,
 `←/→` para ajustar la ganancia entre −12 y +12 dB, `0` para aplanar la curva y
 `Enter` para aplicar los cambios. `f` selecciona un preset.
+
+`x` abre los efectos de reverberación y eco. La reverberación simula una sala
+(`Room`), un auditorio (`Hall`) o una catedral (`Cathedral`). El eco permite
+ajustar el tiempo entre repeticiones y cuánto conserva cada una. `Enter` aplica
+los cambios sin cerrar la ventana y `0` apaga ambos. Se combinan con el
+ecualizador, se guardan con la sesión y también se controlan desde la terminal:
+
+```sh
+cratewave effects --reverb 30 --space hall
+cratewave effects --echo 25 --delay 350 --feedback 40
+cratewave effects --off
+```
 
 Desde la vista de pistas, `i` muestra el archivo seleccionado, su ruta
 real, tamaño y los metadatos disponibles. `c` copia la pista seleccionada a otra playlist.
@@ -147,8 +178,14 @@ recurre a consultas periódicas si se conecta a un servidor anterior.
 Para aplicar un EQ personalizado, envía
 `{"version":1,"command":{"type":"equalizer","gains":[0,0,0,0,0]}}`.
 Las ganancias en dB corresponden a 80, 250, 1000, 4000 y 12000 Hz.
+El comando `effects` recibe `effects` con `reverb`, `space`, `echo`, `delay` y
+`feedback`. Los campos omitidos usan su valor predeterminado.
 `enqueue` incluye el campo opcional `enqueue` en la respuesta `ok`, con
 los conteos `added` y `duplicates`.
+El estado incluye `broken`, con el motivo de cada pista que falló, y `library`,
+cuya `revision` cambia cuando hay etiquetas nuevas. El comando `library` devuelve
+las etiquetas por páginas: envía `after` con la última ruta recibida mientras
+`more` sea `true`.
 Los comandos `copy_to_playlist` y `set_rating` reciben `path` con la ruta
 de una pista de la cola. El primero recibe `name` con la playlist de destino.
 El segundo recibe `rating` de 1 a 5 o `null` para quitar la puntuación.

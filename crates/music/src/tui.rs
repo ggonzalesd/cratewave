@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod art;
+mod catalog;
 mod dialogs;
 mod direct;
 mod display;
@@ -25,11 +27,11 @@ use crossterm::{
   execute,
   terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use image::RgbImage;
-use player_protocol::{Command, Playback, Response, Snapshot};
+use player_protocol::{Command, Playback, Response, Snapshot, Track};
 use ratatui::{Terminal, backend::CrosstermBackend};
 
 use self::{
+  art::{Art, Artwork},
   display::Areas,
   state::{Action, View},
 };
@@ -94,8 +96,9 @@ enum Update {
   Disconnected(String),
   CommandNotice(String),
   PlaylistOpened,
-  Cover(PathBuf, Option<RgbImage>),
-  FileInfo(PathBuf, FileInfo),
+  Library(Vec<Track>),
+  Cover(art::Request, Option<Art>),
+  FileInfo(PathBuf, Box<FileInfo>),
   Finished(Result<()>),
 }
 
@@ -118,6 +121,8 @@ fn run_ui(
   direct: bool,
   connect: impl FnOnce(Receiver<Action>, SyncSender<Update>) -> Result<()>,
 ) -> Result<()> {
+  // The terminal answers this query on stdin, so it must run before the input thread.
+  let graphics = art::detect();
   let mut screen = Screen::enter()?;
   let (commands, input) = mpsc::sync_channel(COMMAND_CAPACITY);
   let (output, updates) = mpsc::sync_channel(COMMAND_CAPACITY);
@@ -125,11 +130,11 @@ fn run_ui(
   thread::Builder::new()
     .name("music-tui-input".to_owned())
     .spawn(move || read_terminal(&terminal_output))?;
+  let mut artwork = Artwork::start(graphics, output.clone())?;
   connect(input, output)?;
   let mut view = View::new(direct);
   let executable = executable_id();
   let mut state: Option<Box<Snapshot>> = None;
-  let mut art: Option<(PathBuf, Option<RgbImage>)> = None;
   let mut areas = Areas::default();
   let mut next_frame = Instant::now();
   let mut pending_skip: Option<(Instant, i16)> = None;
@@ -154,12 +159,13 @@ fn run_ui(
       if let Some(spectrum) = &mut view.spectrum {
         spectrum.update(state.as_deref().filter(|_| !view.disconnected));
       }
+      artwork.select(
+        state
+          .as_deref()
+          .and_then(|state| state.media.cover.as_deref()),
+      );
       screen.0.draw(|frame| {
-        let cover = art.as_ref().and_then(|(path, image)| {
-          let current = state.as_deref()?.media.cover.as_ref()?;
-          (current == path).then_some(image.as_ref()).flatten()
-        });
-        areas = display::draw(frame, &mut view, state.as_deref(), cover);
+        areas = display::draw(frame, &mut view, state.as_deref(), &mut artwork);
       })?;
       next_frame = Instant::now() + interval.unwrap_or_default();
       dirty = false;
@@ -219,9 +225,16 @@ fn run_ui(
         }
         continue;
       }
-      Ok(Update::Cover(path, image)) => {
-        art = Some((path, image));
+      Ok(Update::Library(tracks)) => {
+        view.catalog.replace_tags(tracks);
+        if let Some(state) = state.as_deref() {
+          view.accept_library(state);
+        }
         dirty = true;
+        continue;
+      }
+      Ok(Update::Cover(request, image)) => {
+        dirty |= artwork.accept(request, image);
         continue;
       }
     };
@@ -232,10 +245,7 @@ fn run_ui(
           || (direct && key.code == KeyCode::Char('q'))
           || (view.prompt.is_none()
             && !view.modal()
-            && (key.code == KeyCode::Char('q')
-              || (key.code == KeyCode::Esc
-                && view.spectrum.is_none()
-                && (view.query.is_empty() || view.playlists))));
+            && (key.code == KeyCode::Char('q') || (key.code == KeyCode::Esc && view.at_root())));
         if quit {
           return Ok(());
         }
@@ -283,6 +293,7 @@ fn run_ui(
         if let Some(spectrum) = &mut view.spectrum {
           spectrum.resize();
         }
+        artwork.resize();
         None
       }
       _ => continue,
@@ -368,7 +379,7 @@ fn dispatch(
   let update = match action {
     Action::Inspect(path) => {
       let info = media::inspect(&path);
-      Some(Update::FileInfo(path, info))
+      Some(Update::FileInfo(path, Box::new(info)))
     }
     action => run(action).unwrap_or_else(|error| Some(Update::CommandNotice(error.to_string()))),
   };
@@ -441,13 +452,13 @@ fn send_skip(socket: &Path, offset: i16) -> Result<()> {
 }
 
 fn watch(socket: &Path, output: &SyncSender<Update>) {
-  let mut cover = None;
+  let mut library = None;
   let mut previous = None;
   loop {
     if let Ok(mut stream) = ipc::subscribe(socket) {
       while let Ok(Response::State { state }) = ipc::read_line::<Response>(&mut stream) {
         previous = None;
-        if !receive_state(state, &mut cover, output) {
+        if !receive_state(socket, state, &mut library, output) {
           return;
         }
       }
@@ -460,7 +471,7 @@ fn watch(socket: &Path, output: &SyncSender<Update>) {
         Ok(snapshot) => {
           if previous.as_ref() != Some(&snapshot) {
             previous = Some(snapshot.clone());
-            if !receive_state(Box::new(snapshot), &mut cover, output) {
+            if !receive_state(socket, Box::new(snapshot), &mut library, output) {
               return;
             }
           }
@@ -485,24 +496,40 @@ fn watch(socket: &Path, output: &SyncSender<Update>) {
   }
 }
 
+/// Forwards a snapshot, preceded by the library when the server has a newer one.
 fn receive_state(
+  socket: &Path,
   snapshot: Box<Snapshot>,
-  cover: &mut Option<PathBuf>,
+  library: &mut Option<(Option<u32>, u64)>,
   output: &SyncSender<Update>,
 ) -> bool {
-  let next_cover = snapshot.media.cover.clone();
-  if output.send(Update::State(snapshot)).is_err() {
-    return false;
-  }
-  if *cover != next_cover {
-    *cover = next_cover;
-    if let Some(path) = cover
-      && output
-        .send(Update::Cover(path.clone(), display::load_art(path)))
-        .is_err()
-    {
+  let latest = snapshot
+    .library
+    .map(|status| (snapshot.server_pid, status.revision));
+  if latest.is_some()
+    && *library != latest
+    && let Ok(tracks) = fetch_library(socket)
+  {
+    *library = latest;
+    if output.send(Update::Library(tracks)).is_err() {
       return false;
     }
   }
-  true
+  output.send(Update::State(snapshot)).is_ok()
+}
+
+fn fetch_library(socket: &Path) -> Result<Vec<Track>> {
+  let mut tracks = Vec::new();
+  loop {
+    let after = tracks.last().map(|track: &Track| track.path.clone());
+    let Response::Library { tracks: page, more } = ipc::send(socket, Command::Library { after })?
+    else {
+      bail!("server did not return the library");
+    };
+    let done = !more || page.is_empty();
+    tracks.extend(page);
+    if done {
+      return Ok(tracks);
+    }
+  }
 }

@@ -3,6 +3,7 @@ use std::{
   ffi::{CStr, CString, c_char, c_int},
   fs,
   hash::{Hash, Hasher},
+  io::{self, Read},
   path::{Path, PathBuf},
   ptr, slice,
   sync::mpsc::{self, Receiver, Sender},
@@ -10,11 +11,13 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use player_protocol::Media;
+use player_protocol::{Media, Track};
 
 use crate::paths::write_atomic;
 
 const BINS: usize = 512;
+const COVER_NAMES: [&str; 6] = ["cover", "folder", "front", "album", "albumart", "artwork"];
+const COVER_EXTENSIONS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 
 pub struct Analyzer {
   jobs: Sender<(u64, PathBuf)>,
@@ -55,6 +58,10 @@ pub struct FileInfo {
   pub title: Option<String>,
   pub artist: Option<String>,
   pub album: Option<String>,
+  pub album_artist: Option<String>,
+  pub disc: Option<String>,
+  pub track: Option<String>,
+  pub date: Option<String>,
   pub error: Option<String>,
 }
 
@@ -68,7 +75,7 @@ pub fn inspect(path: &Path) -> FileInfo {
     let mut native = NativeMedia::default();
     // SAFETY: A zero count requests metadata only. The bridge never reads the null bins pointer.
     let status = unsafe { music_media_read(path.as_ptr(), &mut native, ptr::null_mut(), 0) };
-    ensure!(status >= 0, "Could not read media metadata");
+    ensure!(status >= 0, "{}", libav_error(status));
     info.duration = (native.duration_us > 0).then_some(native.duration_us as f64 / 1_000_000.0);
     info.sample_rate = (native.sample_rate > 0).then_some(native.sample_rate);
     info.channels = (native.channels > 0).then_some(native.channels);
@@ -77,11 +84,107 @@ pub fn inspect(path: &Path) -> FileInfo {
     info.title = native.text(native.title);
     info.artist = native.text(native.artist);
     info.album = native.text(native.album);
+    info.album_artist = native.text(native.album_artist);
+    info.disc = native.text(native.disc);
+    info.track = native.text(native.track);
+    info.date = native.text(native.date);
+    ensure!(
+      native.audio_status != AVERROR_DECODER_NOT_FOUND,
+      "no decoder is installed for its {} audio",
+      info.codec.as_deref().unwrap_or("unknown")
+    );
+    ensure!(native.audio_status >= 0, "it has no audio track");
     Ok(())
   })();
-  info.error = result.err().map(|error| error.to_string());
+  info.error = result
+    .err()
+    .map(|error| file_problem(path).unwrap_or_else(|| error.to_string()));
   info
 }
+
+/// Explains why a file cannot be played, using the player's own error as a last resort.
+pub fn diagnose(path: &Path, fallback: &str) -> String {
+  file_problem(path)
+    .or_else(|| inspect(path).error)
+    .unwrap_or_else(|| fallback.to_owned())
+}
+
+/// Finds problems that are visible without decoding the file.
+fn file_problem(path: &Path) -> Option<String> {
+  let describe = |error: io::Error| match error.kind() {
+    io::ErrorKind::NotFound if path.parent().is_some_and(|parent| !parent.exists()) => {
+      "its folder is missing (moved, or the drive is not mounted)".to_owned()
+    }
+    io::ErrorKind::NotFound => "the file was moved or deleted".to_owned(),
+    io::ErrorKind::PermissionDenied => "you do not have permission to read it".to_owned(),
+    _ => format!("it cannot be read: {error}"),
+  };
+  let metadata = match fs::metadata(path) {
+    Ok(metadata) => metadata,
+    Err(error) => return Some(describe(error)),
+  };
+  if !metadata.is_file() {
+    return Some("the path is not a regular file".to_owned());
+  }
+  if metadata.len() == 0 {
+    return Some("the file is empty (0 bytes)".to_owned());
+  }
+  let mut head = Vec::new();
+  if let Err(error) = fs::File::open(path).and_then(|file| file.take(4096).read_to_end(&mut head)) {
+    return Some(describe(error));
+  }
+  if head.iter().all(|byte| *byte == 0) {
+    return Some("it starts with blank data (incomplete download or copy)".to_owned());
+  }
+  let text = String::from_utf8_lossy(&head).trim_start().to_lowercase();
+  (text.starts_with("<!doctype html") || text.starts_with("<html"))
+    .then(|| "it is a web page saved with an audio name".to_owned())
+}
+
+fn libav_error(code: c_int) -> String {
+  if code == AVERROR_INVALIDDATA {
+    return "its contents are damaged or not a known audio format".to_owned();
+  }
+  let mut text = [0 as c_char; 128];
+  // SAFETY: The buffer is writable for its full size and av_strerror always terminates it.
+  unsafe {
+    music_media_error(code, text.as_mut_ptr(), text.len());
+    CStr::from_ptr(text.as_ptr())
+  }
+  .to_string_lossy()
+  .into_owned()
+}
+
+/// Reads the tags the library uses. Unreadable files return no tags.
+pub fn read_track(path: &Path) -> Track {
+  let info = inspect(path);
+  let number = |text: Option<String>| {
+    text
+      .as_deref()
+      .and_then(|text| text.split('/').next())
+      .and_then(|text| text.trim().parse().ok())
+  };
+  let text = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
+  Track {
+    path: path.to_owned(),
+    title: text(info.title),
+    artist: text(info.artist),
+    album: text(info.album),
+    album_artist: text(info.album_artist),
+    disc: number(info.disc),
+    track: number(info.track),
+    date: text(info.date),
+    duration: info.duration,
+  }
+}
+
+const fn error_tag(tag: [u8; 4]) -> c_int {
+  -c_int::from_le_bytes(tag)
+}
+
+// These mirror FFERRTAG in libavutil/error.h.
+const AVERROR_INVALIDDATA: c_int = error_tag(*b"INDA");
+const AVERROR_DECODER_NOT_FOUND: c_int = error_tag([0xF8, b'D', b'E', b'C']);
 
 #[derive(Default)]
 #[repr(C)]
@@ -89,6 +192,10 @@ struct NativeMedia {
   title: *mut c_char,
   artist: *mut c_char,
   album: *mut c_char,
+  album_artist: *mut c_char,
+  disc: *mut c_char,
+  track: *mut c_char,
+  date: *mut c_char,
   cover: *mut u8,
   cover_size: usize,
   format: *const c_char,
@@ -96,6 +203,7 @@ struct NativeMedia {
   duration_us: i64,
   sample_rate: c_int,
   channels: c_int,
+  audio_status: c_int,
 }
 
 unsafe extern "C" {
@@ -106,6 +214,7 @@ unsafe extern "C" {
     count: usize,
   ) -> c_int;
   fn music_media_free(media: *mut NativeMedia);
+  fn music_media_error(error: c_int, text: *mut c_char, size: usize);
 }
 
 impl NativeMedia {
@@ -171,6 +280,8 @@ fn analyze(path: &Path, cache: &Path) -> Result<Media> {
       image::ImageFormat::Jpeg => "jpg",
       image::ImageFormat::Png => "png",
       image::ImageFormat::WebP => "webp",
+      image::ImageFormat::Gif => "gif",
+      image::ImageFormat::Bmp => "bmp",
       _ => return None,
     };
     let destination = base.with_extension(extension);
@@ -191,16 +302,29 @@ fn analyze(path: &Path, cache: &Path) -> Result<Media> {
   Ok(media)
 }
 
+/// Finds artwork named after the track, or with a common cover name in any letter case.
 fn adjacent_cover(path: &Path) -> Option<PathBuf> {
-  let directory = path.parent()?;
-  [
-    "cover.jpg",
-    "cover.png",
-    "folder.jpg",
-    "folder.png",
-    "cover.webp",
-  ]
-  .into_iter()
-  .map(|name| directory.join(name))
-  .find(|path| path.is_file())
+  let track = path.file_stem()?.to_str()?.to_lowercase();
+  let priority = |candidate: &Path| {
+    let stem = candidate.file_stem()?.to_str()?.to_lowercase();
+    let extension = candidate.extension()?.to_str()?.to_lowercase();
+    let extension = COVER_EXTENSIONS
+      .iter()
+      .position(|known| *known == extension)?;
+    let name = if stem == track {
+      0
+    } else {
+      1 + COVER_NAMES.iter().position(|known| *known == stem)?
+    };
+    Some((name, extension))
+  };
+  fs::read_dir(path.parent()?)
+    .ok()?
+    .filter_map(|entry| {
+      let candidate = entry.ok()?.path();
+      let priority = priority(&candidate)?;
+      candidate.is_file().then_some((priority, candidate))
+    })
+    .min()
+    .map(|(_, candidate)| candidate)
 }
